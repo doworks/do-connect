@@ -2744,7 +2744,17 @@
     "searchPatient": "Name, file number or CPR",
     "slotBooked": "{count} already booked (the doctor takes {limit} at once)",
     "slotBookedHint": "Visits already booked at that time",
-    "slotBookedHintMany": "Visits already booked at that time. This doctor takes {count} at once."
+    "slotBookedHintMany": "Visits already booked at that time. This doctor takes {count} at once.",
+    "unconfirmedDone": "Marked as not confirmed",
+    "visitMessageSent": "Message sent",
+    "sendMessage": "Send message",
+    "notNow": "Not now",
+    "visitOfferHint": "Sends the clinic's \"{message}\" message, in their language.",
+    "visitOffer": {
+      "moved": "Visit moved. Tell {name} on WhatsApp?",
+      "cancelled": "Visit cancelled. Tell {name} on WhatsApp?",
+      "confirmed": "Visit confirmed. Send {name} the confirmation?"
+    }
   },
   "callHours": {
     "title": "Calling hours",

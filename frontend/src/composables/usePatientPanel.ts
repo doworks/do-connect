@@ -16,6 +16,21 @@ export function usePatientPanel() {
     else clinic.clear()
   }, { immediate: true })
 
+  // A patient's reply can confirm or change their visit in the clinic system (a reminder's
+  // Yes or No): refresh the panel shortly after one arrives, once the clinic has handled it.
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  watch(() => {
+    const list = contactsStore.messages
+    const last = list[list.length - 1]
+    return `${contactsStore.currentContact?.id || ''}|${last?.direction === 'incoming' ? last.id : ''}`
+  }, (now, before) => {
+    const [contact, message] = now.split('|')
+    const [previousContact] = (before || '').split('|')
+    if (!message || contact !== previousContact) return
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => clinic.reload({ quiet: true }), 3000)
+  })
+
   function openPatientPanel(view: string) {
     patientPanelView.value = view
     isPatientPanelOpen.value = true

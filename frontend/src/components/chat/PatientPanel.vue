@@ -7,6 +7,7 @@ import {
   ClipboardList, FileText, StickyNote, UserPlus, ArrowLeft, Send, Loader2, Search, CreditCard, Languages, AlertTriangle
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import PatientAvatar from '@/components/shared/PatientAvatar.vue'
@@ -121,6 +122,7 @@ async function saveBooking() {
     const result = response.data.data
     toast.success(props.view === 'reschedule' ? t('clinic.rescheduled') : t('clinic.booked'))
     if (result.draft) emit('draft', result.draft)
+    offerMessage(result.offer)
     await clinic.reload()
     emit('update:view', 'overview')
   } catch (error) {
@@ -136,6 +138,7 @@ async function runAction(key: string, call: () => Promise<any>, done: string) {
     const response = await call()
     toast.success(done)
     if (response.data?.data?.draft) emit('draft', response.data.data.draft)
+    offerMessage(response.data?.data?.offer)
     await clinic.reload()
   } catch (error) {
     toast.error(getErrorMessage(error, t('clinic.actionFailed')))
@@ -147,10 +150,35 @@ async function runAction(key: string, call: () => Promise<any>, done: string) {
 const cancelling = ref(false)
 const cancelReason = ref('')
 
-function confirmVisit() {
+function setConfirmed(confirmed: boolean) {
   const visit = patient.value?.next_appointment
-  if (visit) runAction('confirm', () => clinicService.confirm(visit.name), t('clinic.confirmedDone'))
+  if (!visit || busy.value === 'confirm') return
+  if (confirmed) runAction('confirm', () => clinicService.confirm(visit.name), t('clinic.confirmedDone'))
+  else runAction('confirm', () => clinicService.unconfirm(visit.name), t('clinic.unconfirmedDone'))
 }
+
+// After a move, cancel or confirm, the clinic's message for it, offered to send.
+interface VisitOffer { appointment: string; change: 'moved' | 'cancelled' | 'confirmed'; notification: string; patientName: string }
+const pendingOffer = ref<VisitOffer | null>(null)
+function offerMessage(offer: any) {
+  if (offer?.appointment && offer?.change) pendingOffer.value = { ...offer, patientName: patient.value?.patient_name || '' }
+}
+async function sendOffer() {
+  const offer = pendingOffer.value
+  if (!offer) return
+  busy.value = 'offer'
+  try {
+    await clinicService.sendVisitMessage(offer.appointment, offer.change)
+    toast.success(t('clinic.visitMessageSent'))
+    pendingOffer.value = null
+  } catch (error) {
+    toast.error(getErrorMessage(error, t('clinic.actionFailed')))
+  } finally {
+    busy.value = ''
+  }
+}
+// Another chat, another patient: an offer about the last one no longer applies.
+watch(() => props.contact.id, () => { pendingOffer.value = null })
 
 function cancelVisit() {
   const visit = patient.value?.next_appointment
@@ -287,6 +315,20 @@ const frappeUrl = computed(() => patient.value && clinic.context?.frappe_url
             <ShieldAlert class="h-3.5 w-3.5 shrink-0" />{{ flag.label }}
           </div>
 
+          <!-- The clinic's message for the change just made -->
+          <section v-if="pendingOffer" class="rounded-lg border border-emerald-500/40 bg-emerald-500/[0.08] light:bg-emerald-50 light:border-emerald-200 p-2.5 space-y-2" data-test="visit-offer">
+            <p class="flex items-start gap-1.5 font-medium text-emerald-200 light:text-emerald-900">
+              <Send class="h-3.5 w-3.5 mt-0.5 shrink-0" />{{ t(`clinic.visitOffer.${pendingOffer.change}`, { name: pendingOffer.patientName.split(' ')[0] }) }}
+            </p>
+            <p class="text-muted-foreground">{{ t('clinic.visitOfferHint', { message: pendingOffer.notification }) }}</p>
+            <div class="flex gap-1">
+              <Button size="sm" class="h-6 px-2 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white" :disabled="busy === 'offer'" data-test="visit-offer-send" @click="sendOffer">
+                <Loader2 v-if="busy === 'offer'" class="h-3 w-3 mr-1 animate-spin" /><Send v-else class="h-3 w-3 mr-1" />{{ t('clinic.sendMessage') }}
+              </Button>
+              <Button size="sm" variant="ghost" class="h-6 px-2 text-[11px]" data-test="visit-offer-skip" @click="pendingOffer = null">{{ t('clinic.notNow') }}</Button>
+            </div>
+          </section>
+
           <!-- Next visit -->
           <section class="rounded-lg border border-sky-500/30 bg-sky-500/[0.07] light:bg-sky-50 light:border-sky-200 p-2.5 space-y-1.5">
             <h4 class="flex items-center gap-1.5 text-xs font-semibold text-sky-300 light:text-sky-800"><CalendarClock class="h-3.5 w-3.5" />{{ t('clinic.nextVisit') }}</h4>
@@ -296,11 +338,14 @@ const frappeUrl = computed(() => patient.value && clinic.context?.frappe_url
                 <i v-if="patient.next_appointment.color" class="h-2 w-2 rounded-full" :style="{ background: patient.next_appointment.color }" />
                 {{ patient.next_appointment.practitioner_name }}<template v-if="patient.next_appointment.type"> · {{ patient.next_appointment.type }}</template>
               </p>
+              <label class="flex items-center gap-2 cursor-pointer pt-0.5" data-test="visit-confirmed">
+                <Switch :checked="!!patient.next_appointment.confirmed" :disabled="busy === 'confirm'" @update:checked="setConfirmed" />
+                <span :class="patient.next_appointment.confirmed ? 'font-medium text-emerald-300 light:text-emerald-700' : 'text-muted-foreground'">
+                  <CheckCircle2 v-if="patient.next_appointment.confirmed" class="inline h-3 w-3 -mt-0.5 mr-0.5" />{{ patient.next_appointment.confirmed ? t('clinic.confirmed') : t('clinic.notConfirmed') }}
+                </span>
+                <Loader2 v-if="busy === 'confirm'" class="h-3 w-3 animate-spin text-muted-foreground" />
+              </label>
               <div class="flex flex-wrap gap-1 pt-0.5">
-                <Button v-if="!patient.next_appointment.confirmed" size="sm" class="h-6 px-2 text-[11px] bg-emerald-600 hover:bg-emerald-500 text-white" :disabled="busy === 'confirm'" @click="confirmVisit">
-                  <CheckCircle2 class="h-3 w-3 mr-1" />{{ t('clinic.confirm') }}
-                </Button>
-                <span v-else class="inline-flex items-center gap-1 h-6 px-1.5 font-medium text-emerald-300 light:text-emerald-700"><CheckCircle2 class="h-3 w-3" />{{ t('clinic.confirmed') }}</span>
                 <Button size="sm" variant="outline" class="h-6 px-2 text-[11px]" @click="emit('update:view', 'reschedule')">{{ t('clinic.reschedule') }}</Button>
                 <Button size="sm" variant="outline" class="h-6 px-2 text-[11px] text-red-400 light:text-red-700" @click="cancelling = !cancelling">
                   <XCircle class="h-3 w-3 mr-1" />{{ t('common.cancel') }}

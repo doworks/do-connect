@@ -33,18 +33,20 @@ const (
 // clinicActions lists what the panel may ask for: the HTTP method the screen
 // uses, the path after /api/clinic/, and the action name the clinic system sees.
 var clinicActions = map[string]string{
-	"GET context":           "context",
-	"GET booking-options":   "booking_options",
-	"GET slots":             "slots",
-	"GET find-patients":     "find_patients",
-	"POST book":             "book",
-	"POST reschedule":       "reschedule",
-	"POST confirm":          "confirm",
-	"POST cancel":           "cancel",
-	"POST send-document":    "send_document",
-	"POST send-health-form": "send_health_form",
-	"POST patients":         "create_patient",
-	"POST link-number":      "link_number",
+	"GET context":             "context",
+	"GET booking-options":     "booking_options",
+	"GET slots":               "slots",
+	"GET find-patients":       "find_patients",
+	"POST book":               "book",
+	"POST reschedule":         "reschedule",
+	"POST confirm":            "confirm",
+	"POST unconfirm":          "unconfirm",
+	"POST send-visit-message": "send_visit_message",
+	"POST cancel":             "cancel",
+	"POST send-document":      "send_document",
+	"POST send-health-form":   "send_health_form",
+	"POST patients":           "create_patient",
+	"POST link-number":        "link_number",
 }
 
 type clinicRequest struct {

@@ -72,9 +72,10 @@ export const useClinicStore = defineStore('clinic', () => {
     return patients.find(p => p.name === selectedName.value) || patients[0] || null
   })
 
-  async function load(phone: string) {
+  // quiet: refresh what's shown without the loading state (after the patient replies).
+  async function load(phone: string, { quiet = false } = {}) {
     requestedPhone = phone
-    isLoading.value = true
+    if (!quiet) isLoading.value = true
     try {
       const response = await clinicService.context(phone)
       // Staff may have moved to another chat while this was loading.
@@ -82,7 +83,7 @@ export const useClinicStore = defineStore('clinic', () => {
       context.value = response.data.data
       selectedName.value = readSelected()[phone] || ''
     } catch {
-      if (requestedPhone === phone) context.value = null
+      if (requestedPhone === phone && !quiet) context.value = null
     } finally {
       if (requestedPhone === phone) isLoading.value = false
     }
@@ -105,8 +106,8 @@ export const useClinicStore = defineStore('clinic', () => {
     } catch { /* only a convenience */ }
   }
 
-  function reload() {
-    if (context.value) return load(context.value.phone)
+  function reload({ quiet = false } = {}) {
+    if (context.value) return load(context.value.phone, { quiet })
   }
 
   return { context, isLoading, selected, load, clear, select, reload }
