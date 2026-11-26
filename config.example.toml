@@ -155,6 +155,11 @@ udp_port_max = 10100          # WebRTC UDP port range end
 [push]
 # fcm_credentials_file = "/etc/whatomate/firebase-service-account.json"
 
+# Demo server only: sample contacts with made-up numbers carry this tag, and
+# messages to them are recorded as sent but never reach Meta.
+[demo]
+# simulate_tag = "Demo patient"
+
 # Default admin credentials (only used during initial setup when no users exist)
 [default_admin]
 email = "admin@admin.com"

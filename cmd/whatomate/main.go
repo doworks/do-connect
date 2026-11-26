@@ -18,6 +18,7 @@ import (
 	"github.com/shridarpatil/whatomate/internal/frontend"
 	"github.com/shridarpatil/whatomate/internal/handlers"
 	"github.com/shridarpatil/whatomate/internal/middleware"
+	"github.com/shridarpatil/whatomate/internal/demo"
 	"github.com/shridarpatil/whatomate/internal/push"
 	"github.com/shridarpatil/whatomate/internal/queue"
 	"github.com/shridarpatil/whatomate/internal/storage"
@@ -28,6 +29,7 @@ import (
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
 	"github.com/zerodha/logf"
+	"gorm.io/gorm"
 )
 
 var (
@@ -152,6 +154,7 @@ func runServer(args []string) {
 		lo.Fatal("Failed to connect to database", "error", err)
 	}
 	lo.Info("Connected to PostgreSQL")
+	simulateDemoContacts(cfg, db, lo)
 
 	// Run migrations if requested
 	if *migrate {
@@ -419,6 +422,7 @@ func runWorker(args []string) {
 		lo.Fatal("Failed to connect to database", "error", err)
 	}
 	lo.Info("Connected to PostgreSQL")
+	simulateDemoContacts(cfg, db, lo)
 
 	// Connect to Redis
 	rdb, err := database.NewRedis(&cfg.Redis)
@@ -1003,4 +1007,13 @@ func corsWrapper(next fasthttp.RequestHandler, allowedOrigins map[string]bool) f
 
 		next(ctx)
 	}
+}
+
+// simulateDemoContacts turns on simulated sends for a demo server ([demo] simulate_tag).
+func simulateDemoContacts(cfg *config.Config, db *gorm.DB, lo logf.Logger) {
+	if cfg.Demo.SimulateTag == "" {
+		return
+	}
+	whatsapp.SetSimulateRecipient(demo.TaggedNumbers(db, cfg.Demo.SimulateTag))
+	lo.Info("Demo server: messages to contacts tagged this way stay on the server", "tag", cfg.Demo.SimulateTag)
 }

@@ -69,6 +69,13 @@ func (c *Client) getBaseURL() string {
 
 // doRequest performs an HTTP request to the Meta API
 func (c *Client) doRequest(ctx context.Context, method, url string, body any, accessToken string) ([]byte, error) {
+	if method == http.MethodPost {
+		if response, ok := simulatedResponse(body); ok {
+			c.Log.Info("Simulated send: kept on the server, not sent to Meta", "url", url)
+			return response, nil
+		}
+	}
+
 	var reqBody io.Reader
 	if body != nil {
 		jsonBody, err := json.Marshal(body)

@@ -31,6 +31,14 @@ type Config struct {
 	TTS          TTSConfig          `koanf:"tts"`
 	Clinic       ClinicConfig       `koanf:"clinic"`
 	Push         PushConfig         `koanf:"push"`
+	Demo         DemoConfig         `koanf:"demo"`
+}
+
+// DemoConfig is for a demo server whose sample contacts have made-up numbers.
+// Messages to a contact carrying SimulateTag are recorded as sent but never
+// reach Meta, so nobody real is messaged. Leave it empty on a real server.
+type DemoConfig struct {
+	SimulateTag string `koanf:"simulate_tag"`
 }
 
 // PushConfig turns on notifications to the mobile app for new incoming
