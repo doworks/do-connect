@@ -505,7 +505,20 @@
     "infoRead": "Read",
     "infoReceived": "Received",
     "infoLateHint": "WhatsApp delivered this late. The chat shows it at the time they sent it.",
-    "arrivedLate": "Arrived late"
+    "arrivedLate": "Arrived late",
+    "pinChat": "Pin chat",
+    "unpinChat": "Unpin chat",
+    "pinned": "Pinned",
+    "pinFailed": "Could not pin this chat",
+    "renameChat": "Rename",
+    "renameChatTitle": "Rename chat",
+    "renameSave": "Save",
+    "renamed": "Chat renamed",
+    "renameFailed": "Could not rename this chat",
+    "renamePatientHint": "Named after the patient record. A name you type stays, even if the record changes, until you switch back here.",
+    "earlierName": "Before: {name}",
+    "earlierNameNumber": "Before: just the number",
+    "useEarlierName": "Switch back"
   },
   "contacts": {
     "title": "Contacts",

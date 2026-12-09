@@ -48,9 +48,10 @@ export function generateId(): string {
 }
 
 export function getInitials(name: string): string {
+  // First letter or digit of each word, so "Noor (Ahmed's mother)" gives "NA", not "N(".
   return name
-    .split(' ')
-    .map(n => n[0])
+    .split(/\s+/)
+    .map(n => n.match(/[\p{L}\p{N}]/u)?.[0] ?? '')
     .join('')
     .toUpperCase()
     .slice(0, 2)

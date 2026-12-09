@@ -262,7 +262,12 @@ export const contactsService = {
     api.put(`/contacts/${id}/tags`, { tags }),
   getSessionData: (id: string) => api.get(`/contacts/${id}/session-data`),
   markRead: (id: string) => api.post(`/contacts/${encodeURIComponent(id)}/mark-read`),
-  markUnread: (id: string) => api.post(`/contacts/${encodeURIComponent(id)}/mark-unread`)
+  markUnread: (id: string) => api.post(`/contacts/${encodeURIComponent(id)}/mark-unread`),
+  // Pins are personal: they order only the current user's chat list.
+  pin: (id: string) => api.put(`/contacts/${encodeURIComponent(id)}/pin`),
+  unpin: (id: string) => api.delete(`/contacts/${encodeURIComponent(id)}/pin`),
+  // Undo a name a person typed: back to the clinic's (or WhatsApp's) name.
+  resetName: (id: string) => api.delete(`/contacts/${encodeURIComponent(id)}/name`)
 }
 
 // Generic Import/Export Service

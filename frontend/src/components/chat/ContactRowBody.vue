@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, Clock, MailOpen, MailWarning, MoreVertical } from 'lucide-vue-next'
+import { AlertCircle, Clock, MailOpen, MailWarning, MoreVertical, Pencil, Pin, PinOff } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu,
@@ -13,8 +13,8 @@ import { assigneeName, contactLanguage, contactTitle, firstName, formatWaiting, 
 import { useChatSettings } from '@/composables/useChatSettings'
 import { useContactActions } from '@/composables/useContactActions'
 
-// The text side of a chat list row: name and reply language, time and a
-// read/unread menu on hover, the last message with who sent it, the unread
+// The text side of a chat list row: name and reply language, a pin mark, time
+// and a menu on hover (read/unread, pin, rename), the last message with who sent it, the unread
 // or waiting badge, and the number with the chat's owner. The row itself
 // (the "group" the hover effects follow) is the parent's.
 defineProps<{
@@ -23,7 +23,7 @@ defineProps<{
 }>()
 
 const { defaultCountryCode } = useChatSettings()
-const { markContactUnread, markContactReadFromList } = useContactActions()
+const { markContactUnread, markContactReadFromList, togglePin, openRename, canRename } = useContactActions()
 </script>
 
 <template>
@@ -50,6 +50,12 @@ const { markContactUnread, markContactReadFromList } = useContactActions()
           ]"
         >{{ contactLanguage(contact) }}</span>
       </div>
+      <Pin
+        v-if="contact.pinned"
+        class="flex-shrink-0 h-3 w-3 rotate-45 text-emerald-400 light:text-emerald-600"
+        :aria-label="$t('chat.pinned')"
+        data-test="pinned-mark"
+      />
       <span
         :class="[
           'flex-shrink-0 text-[11px] group-hover:hidden',
@@ -77,6 +83,15 @@ const { markContactUnread, markContactReadFromList } = useContactActions()
           <DropdownMenuItem v-else @click="markContactReadFromList(contact)">
             <MailOpen class="mr-2 h-4 w-4" />
             <span>{{ $t('chat.markAsRead') }}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem data-test="row-pin" @click="togglePin(contact)">
+            <PinOff v-if="contact.pinned" class="mr-2 h-4 w-4" />
+            <Pin v-else class="mr-2 h-4 w-4" />
+            <span>{{ contact.pinned ? $t('chat.unpinChat') : $t('chat.pinChat') }}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem v-if="canRename" data-test="row-rename" @click="openRename(contact)">
+            <Pencil class="mr-2 h-4 w-4" />
+            <span>{{ $t('chat.renameChat') }}</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MailWarning, UserCheck } from 'lucide-vue-next'
+import { MailWarning, Pencil, Pin, PinOff, UserCheck } from 'lucide-vue-next'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { useAuthStore } from '@/stores/auth'
 import type { Contact } from '@/stores/contacts'
@@ -10,7 +10,7 @@ defineProps<{ contact: Contact }>()
 defineEmits<{ assignToMe: [] }>()
 
 const authStore = useAuthStore()
-const { markContactUnread } = useContactActions()
+const { markContactUnread, togglePin, openRename, canRename } = useContactActions()
 </script>
 
 <template>
@@ -24,5 +24,14 @@ const { markContactUnread } = useContactActions()
   <DropdownMenuItem @click="markContactUnread(contact)">
     <MailWarning class="mr-2 h-4 w-4" />
     <span>{{ $t('chat.markAsUnread') }}</span>
+  </DropdownMenuItem>
+  <DropdownMenuItem data-test="header-pin" @click="togglePin(contact)">
+    <PinOff v-if="contact.pinned" class="mr-2 h-4 w-4" />
+    <Pin v-else class="mr-2 h-4 w-4" />
+    <span>{{ contact.pinned ? $t('chat.unpinChat') : $t('chat.pinChat') }}</span>
+  </DropdownMenuItem>
+  <DropdownMenuItem v-if="canRename" data-test="header-rename" @click="openRename(contact)">
+    <Pencil class="mr-2 h-4 w-4" />
+    <span>{{ $t('chat.renameChat') }}</span>
   </DropdownMenuItem>
 </template>

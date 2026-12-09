@@ -112,6 +112,7 @@ export const useContactsStore = defineStore('contacts', () => {
 
   const sortedContacts = computed(() => {
     return [...filteredContacts.value].sort((a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
       const dateA = a.last_message_at ? new Date(a.last_message_at).getTime() : 0
       const dateB = b.last_message_at ? new Date(b.last_message_at).getTime() : 0
       return dateB - dateA

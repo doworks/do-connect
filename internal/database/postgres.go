@@ -112,6 +112,7 @@ func GetMigrationModels() []MigrationModel {
 
 		// Conversation Notes
 		{"ConversationNote", &models.ConversationNote{}},
+		{"ContactPin", &models.ContactPin{}},
 
 		// Calling / IVR
 		{"CallLog", &models.CallLog{}},

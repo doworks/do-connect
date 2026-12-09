@@ -429,7 +429,20 @@
     "urlButtonParamPlaceholder": "أدخل قيمة الرابط المتغيرة",
     "preview": "معاينة",
     "serviceWindowExpired": "انتهت نافذة المراسلة لمدة 24 ساعة. لا يمكن إرسال سوى رسائل القوالب حتى يرد العميل.",
-    "sendTemplateAction": "إرسال قالب"
+    "sendTemplateAction": "إرسال قالب",
+    "pinChat": "تثبيت المحادثة",
+    "unpinChat": "إلغاء التثبيت",
+    "pinned": "مثبتة",
+    "pinFailed": "تعذّر تثبيت هذه المحادثة",
+    "renameChat": "تغيير الاسم",
+    "renameChatTitle": "تغيير اسم المحادثة",
+    "renameSave": "حفظ",
+    "renamed": "تم تغيير الاسم",
+    "renameFailed": "تعذّر تغيير اسم هذه المحادثة",
+    "renamePatientHint": "الاسم مأخوذ من ملف المريض. الاسم الذي تكتبه يبقى حتى لو تغيّر الملف، إلى أن تعيده من هنا.",
+    "earlierName": "السابق: {name}",
+    "earlierNameNumber": "السابق: الرقم فقط",
+    "useEarlierName": "إرجاعه"
   },
   "contacts": {
     "title": "جهات الاتصال",

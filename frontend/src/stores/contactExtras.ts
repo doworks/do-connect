@@ -13,6 +13,8 @@ export interface ContactExtras {
   last_send_failed?: boolean
   waiting_since?: string
   assigned_user_name?: string
+  // Pinned by the current user: shown first in their chat list.
+  pinned?: boolean
 }
 
 export interface MessageExtras {

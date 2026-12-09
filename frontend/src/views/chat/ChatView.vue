@@ -102,7 +102,7 @@ import MediaViewerDialog from '@/components/chat/MediaViewerDialog.vue'
 import {
   PatientPanel, PatientStrip, ContactFilterTabs, ContactRowBody, ContactListEmpty, ChatHeaderChips, ContactSubtitle,
   ContactMenuItems, NewBelowPill, ClinicEventLine, MessageLabels, MessageSender, MediaRetryButton, HeldNote,
-  MessageExtraActions, ColleagueTyping, HeldBanner, ComposerSendButton, MessageToolDialogs, HeldMediaHint, MediaSendButton,
+  MessageExtraActions, ColleagueTyping, HeldBanner, ComposerSendButton, MessageToolDialogs, HeldMediaHint, MediaSendButton, RenameContactDialog, RenameButton,
 } from '@/components/chat/chatExtras'
 import { Hourglass } from 'lucide-vue-next'
 import { contactTitle } from '@/lib/chatDisplay'
@@ -1923,9 +1923,10 @@ async function sendMediaMessage() {
             />
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5 min-w-0 overflow-hidden">
-                <p class="text-sm font-medium text-white light:text-gray-900 truncate shrink-0 max-w-full" dir="auto" :title="contactTitle(contactsStore.currentContact)">
+                <p class="text-sm font-medium text-white light:text-gray-900 truncate shrink-0 max-w-[calc(100%-1.5rem)]" dir="auto" :title="contactTitle(contactsStore.currentContact)">
                   {{ contactTitle(contactsStore.currentContact) }}
                 </p>
+                <RenameButton :contact="contactsStore.currentContact" />
                 <ChatHeaderChips :contact="contactsStore.currentContact" />
                 <Badge v-if="activeTransferId" class="text-[10px] h-5 bg-orange-500/20 text-orange-400 light:bg-orange-100 light:text-orange-700">
                   Paused
@@ -2618,6 +2619,7 @@ async function sendMediaMessage() {
     />
 
     <MessageToolDialogs />
+    <RenameContactDialog />
     <PatientPanel
       v-if="contactsStore.currentContact && isPatientPanelOpen"
       v-model:view="patientPanelView"

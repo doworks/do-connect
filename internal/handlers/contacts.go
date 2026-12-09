@@ -49,6 +49,7 @@ type ContactResponse struct {
 	LastInboundAt      *time.Time `json:"last_inbound_at,omitempty"`
 	ServiceWindowOpen  bool       `json:"service_window_open"`
 	MarketingOptOut    bool       `json:"marketing_opt_out"`
+	Pinned             *bool      `json:"pinned,omitempty"` // Pinned by the user asking; only set where it was looked up
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 }
@@ -155,8 +156,8 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 		}
 	}
 
-	// Order by last message time (most recent first)
-	query = query.Order("last_message_at DESC NULLS LAST, created_at DESC")
+	// The user's pinned chats first, then by last message time (most recent first)
+	query = query.Clauses(pinnedFirst(userID))
 
 	var total int64
 	query.Model(&models.Contact{}).Count(&total)
@@ -171,6 +172,11 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 
 	unreadCounts := a.unreadCountsByContact(contacts)
 	ownerNames := a.assigneeNames(contacts)
+	contactIDs := make([]uuid.UUID, len(contacts))
+	for i := range contacts {
+		contactIDs[i] = contacts[i].ID
+	}
+	pinned := a.pinnedSet(userID, contactIDs)
 
 	// Convert to response format
 	response := make([]ContactResponse, len(contacts))
@@ -210,6 +216,7 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 			LastInboundAt:      c.LastInboundAt,
 			ServiceWindowOpen:  serviceWindowOpen,
 			MarketingOptOut:    c.MarketingOptOut,
+			Pinned:             &[]bool{pinned[c.ID]}[0],
 			CreatedAt:          c.CreatedAt,
 			UpdatedAt:          c.UpdatedAt,
 		}
@@ -392,6 +399,7 @@ func (a *App) GetContact(r *fastglue.Request) error {
 	}
 
 	response := a.buildContactResponse(&contact, orgID)
+	response.Pinned = a.isPinned(userID, contact.ID)
 
 	return r.SendEnvelope(response)
 }
@@ -1722,10 +1730,14 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 
 	// Build updates map
 	updates := map[string]any{}
+	viaKey, _ := r.RequestCtx.UserValue(middleware.ContextKeyViaAPIKey).(bool)
+	meta := copyMetadata(contact.Metadata)
+	if req.Metadata != nil {
+		meta = keepNameMetadata(contact.Metadata, models.JSONB(*req.Metadata))
+	}
 
 	if req.ProfileName != nil {
-		updates["profile_name"] = *req.ProfileName
-		updates["name_locked"] = *req.ProfileName != ""
+		applyNameChange(contact, strings.TrimSpace(*req.ProfileName), viaKey, userID, meta, updates)
 	}
 	if req.WhatsAppAccount != nil {
 		updates["whats_app_account"] = *req.WhatsAppAccount
@@ -1737,8 +1749,8 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 		}
 		updates["tags"] = tagsArray
 	}
-	if req.Metadata != nil {
-		updates["metadata"] = models.JSONB(*req.Metadata)
+	if req.Metadata != nil || !sameJSON(meta, copyMetadata(contact.Metadata)) {
+		updates["metadata"] = meta
 	}
 	if req.ClearAssignedAgent != nil && *req.ClearAssignedAgent {
 		updates["assigned_user_id"] = nil
@@ -1751,7 +1763,14 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 	}
 
 	if len(updates) == 0 {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "No fields to update", nil, "")
+		if req.ProfileName == nil && req.WhatsAppAccount == nil && req.Tags == nil && req.Metadata == nil &&
+			req.AssignedUserID == nil && req.ClearAssignedAgent == nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "No fields to update", nil, "")
+		}
+		// Nothing changes, e.g. the clinic sending the name a person already replaced.
+		response := a.buildContactResponse(contact, orgID)
+		response.Pinned = a.isPinned(userID, contact.ID)
+		return r.SendEnvelope(response)
 	}
 
 	if err := a.DB.Model(contact).Updates(updates).Error; err != nil {
@@ -1768,7 +1787,9 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 		a.broadcastContactUpdate(orgID, contact)
 	}
 
-	return r.SendEnvelope(a.buildContactResponse(contact, orgID))
+	response := a.buildContactResponse(contact, orgID)
+	response.Pinned = a.isPinned(userID, contact.ID)
+	return r.SendEnvelope(response)
 }
 
 // DeleteContact soft-deletes a contact
