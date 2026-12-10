@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/config"
 	"github.com/shridarpatil/whatomate/internal/middleware"
 	"github.com/shridarpatil/whatomate/internal/models"
@@ -47,6 +48,7 @@ var clinicActions = map[string]string{
 	"POST send-health-form":   "send_health_form",
 	"POST patients":           "create_patient",
 	"POST link-number":        "link_number",
+	"POST main-patient":       "set_main_patient",
 }
 
 type clinicRequest struct {
@@ -54,6 +56,10 @@ type clinicRequest struct {
 	Args       map[string]any `json:"args"`
 	ActingUser string         `json:"acting_user"`
 	Timestamp  int64          `json:"timestamp"`
+	// Nonce makes every request's signature unique. The clinic system refuses
+	// a signature it has seen (a replay), so without it two identical requests
+	// in the same second (a refresh and an action's reload) had one refused.
+	Nonce string `json:"nonce"`
 }
 
 // signClinicRequest is what the clinic system checks: HMAC-SHA256 of
@@ -119,6 +125,9 @@ func (a *App) ClinicProxy(r *fastglue.Request) error {
 // callClinic returns the status to give the screen, the clinic system's answer,
 // and a readable message when it failed.
 func (a *App) callClinic(cfg config.ClinicConfig, req clinicRequest) (int, json.RawMessage, string) {
+	if req.Nonce == "" {
+		req.Nonce = uuid.NewString()
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return fasthttp.StatusInternalServerError, nil, "Could not prepare the request"

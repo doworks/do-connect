@@ -86,6 +86,22 @@ func TestClinicPanel(t *testing.T) {
 		assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(req), "a weak secret leaves it off")
 	})
 
+	t.Run("two identical requests at once are never mistaken for a replay", func(t *testing.T) {
+		f := newHeldFixture(t)
+		fc, srv := newFakeClinic(t)
+		f.clinic(srv.URL)
+		query := map[string]string{"phone": "97333112233"}
+		f.panel(t, "GET", "context", nil, query)
+		f.panel(t, "GET", "context", nil, query)
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		require.Len(t, fc.requests, 2)
+		assert.True(t, fc.valid[0] && fc.valid[1], "both signed")
+		assert.NotEmpty(t, fc.requests[0].Nonce)
+		assert.NotEqual(t, fc.requests[0].Nonce, fc.requests[1].Nonce, "so their signatures differ")
+		assert.Equal(t, "set_main_patient", clinicActions["POST main-patient"])
+	})
+
 	t.Run("signs the request and names the staff member", func(t *testing.T) {
 		f := newHeldFixture(t)
 		fc, srv := newFakeClinic(t)

@@ -204,7 +204,7 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 			PhoneNumber:        phoneNumber,
 			Name:               profileName,
 			ProfileName:        profileName,
-			AvatarURL:          a.contactPhotoURL(c.ID),
+			AvatarURL:          a.contactPhotoURL(c.ID, c.Metadata),
 			Status:             "active",
 			Tags:               tags,
 			Metadata:           c.Metadata,
@@ -683,6 +683,7 @@ func (a *App) broadcastContactUpdate(orgID uuid.UUID, contact *models.Contact) {
 			"name":         name,
 			"profile_name": name,
 			"tags":         tags,
+			"avatar_url":   a.contactPhotoURL(contact.ID, contact.Metadata),
 		},
 	})
 }
@@ -1783,7 +1784,9 @@ func (a *App) UpdateContact(r *fastglue.Request) error {
 
 	a.logAudit(orgID, userID,
 		"contact", contact.ID, models.AuditActionUpdated, &oldContact, contact)
-	if req.ProfileName != nil || req.Tags != nil {
+	// Metadata too: the clinic system reorders frappe_patients when staff choose
+	// a number's main person, and the photo address follows the first.
+	if req.ProfileName != nil || req.Tags != nil || req.Metadata != nil {
 		a.broadcastContactUpdate(orgID, contact)
 	}
 
@@ -1862,7 +1865,7 @@ func (a *App) buildContactResponse(contact *models.Contact, orgID uuid.UUID) Con
 		PhoneNumber:        phoneNumber,
 		Name:               profileName,
 		ProfileName:        profileName,
-		AvatarURL:          a.contactPhotoURL(contact.ID),
+		AvatarURL:          a.contactPhotoURL(contact.ID, contact.Metadata),
 		Status:             "active",
 		Tags:               tags,
 		Metadata:           contact.Metadata,

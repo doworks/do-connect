@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	neturl "net/url"
 	"regexp"
 	"time"
 
@@ -42,12 +43,32 @@ var photoVersion = regexp.MustCompile(`^[0-9a-f]{6,40}$`)
 var clinicPhotoSlots = make(chan struct{}, 3)
 
 // contactPhotoURL is the avatar address for a contact when photos come from
-// the clinic system.
-func (a *App) contactPhotoURL(contactID uuid.UUID) string {
+// the clinic system. It names the number's main patient (the first the clinic
+// system lists), so when staff choose someone else the address changes and
+// browsers fetch the new face instead of keeping the old one for an hour.
+func (a *App) contactPhotoURL(contactID uuid.UUID, metadata models.JSONB) string {
 	if a.Config == nil || !a.Config.Clinic.Enabled() {
 		return ""
 	}
-	return "/api/contacts/" + contactID.String() + "/photo"
+	url := "/api/contacts/" + contactID.String() + "/photo"
+	if main := mainClinicPatient(metadata); main != "" {
+		url += "?for=" + neturl.QueryEscape(main)
+	}
+	return url
+}
+
+// mainClinicPatient is the first patient the clinic system put on the contact
+// (frappe_patients lists the main person first), or "".
+func mainClinicPatient(metadata models.JSONB) string {
+	patients, _ := metadata["frappe_patients"].([]any)
+	if len(patients) == 0 {
+		return ""
+	}
+	main, _ := patients[0].(string)
+	if len(main) > 140 {
+		return ""
+	}
+	return main
 }
 
 // ContactPhoto serves the patient photo for a chat, or 404 when there is none.
@@ -72,7 +93,12 @@ func (a *App) ContactPhoto(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
 	}
 	patient := string(r.RequestCtx.QueryArgs().Peek("patient"))
-	return a.sendPhoto(r, orgID, userID, contact.PhoneNumber, patient, photoSize(r))
+	// A new main person means a new answer: don't reuse the cached face of the last one.
+	main := string(r.RequestCtx.QueryArgs().Peek("for"))
+	if patient != "" || len(main) > 140 {
+		main = ""
+	}
+	return a.sendPhoto(r, orgID, userID, contact.PhoneNumber, patient, photoSize(r), main)
 }
 
 // MobileCallPhoto serves the caller's photo to the phone's ringing screen,
@@ -93,7 +119,7 @@ func (a *App) MobileCallPhoto(r *fastglue.Request) error {
 	if err := a.DB.Select("id", "organization_id", "contact_id", "caller_phone").Where("id = ?", transferID).First(&transfer).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Call not found", nil, "")
 	}
-	return a.sendPhoto(r, transfer.OrganizationID, userID, transfer.CallerPhone, "", photoSize(r))
+	return a.sendPhoto(r, transfer.OrganizationID, userID, transfer.CallerPhone, "", photoSize(r), "")
 }
 
 // photoSize is "large" for the whole photo to view full screen, else the
@@ -105,8 +131,10 @@ func photoSize(r *fastglue.Request) string {
 	return ""
 }
 
-func (a *App) sendPhoto(r *fastglue.Request, orgID, userID uuid.UUID, phone, patient, size string) error {
-	image, version := a.clinicPhoto(context.Background(), orgID, userID, phone, patient, size)
+// sendPhoto answers with the photo. main is the number's main patient as the
+// chat list knows it: only part of the cache key, the clinic system is asked by number.
+func (a *App) sendPhoto(r *fastglue.Request, orgID, userID uuid.UUID, phone, patient, size, main string) error {
+	image, version := a.clinicPhoto(context.Background(), orgID, userID, phone, patient, size, main)
 	if image == nil {
 		// Not kept by the browser: the answer changes when the person is
 		// linked to another staff login, and the server already remembers it.
@@ -125,8 +153,12 @@ func (a *App) sendPhoto(r *fastglue.Request, orgID, userID uuid.UUID, phone, pat
 	return nil
 }
 
-func photoLookupKey(userID uuid.UUID, phone, patient, size string) string {
-	return fmt.Sprintf("clinic:photo:who:%s:%s:%s:%s", userID, phone, patient, size)
+func photoLookupKey(userID uuid.UUID, phone, patient, size, main string) string {
+	key := fmt.Sprintf("clinic:photo:who:%s:%s:%s:%s", userID, phone, patient, size)
+	if main != "" {
+		key += ":main=" + main
+	}
+	return key
 }
 
 func photoImageKey(orgID uuid.UUID, version, size string) string {
@@ -134,8 +166,8 @@ func photoImageKey(orgID uuid.UUID, version, size string) string {
 }
 
 // clinicPhoto returns the photo and its version, from the cache when it can.
-func (a *App) clinicPhoto(ctx context.Context, orgID, userID uuid.UUID, phone, patient, size string) ([]byte, string) {
-	lookup := photoLookupKey(userID, phone, patient, size)
+func (a *App) clinicPhoto(ctx context.Context, orgID, userID uuid.UUID, phone, patient, size, main string) ([]byte, string) {
+	lookup := photoLookupKey(userID, phone, patient, size, main)
 	if a.Redis != nil {
 		if version, err := a.Redis.Get(ctx, lookup).Result(); err == nil {
 			if version == photoNone {

@@ -110,6 +110,31 @@ func TestContactPhoto(t *testing.T) {
 		assert.Equal(t, "PAT-7", fc.requests[0].Args["patient"])
 	})
 
+	t.Run("the address names the main patient, and a new main person isn't answered from the cache", func(t *testing.T) {
+		f := newHeldFixture(t)
+		fc, srv := newFakeClinic(t)
+		f.clinic(srv.URL)
+		fc.reply = func(clinicRequest) (int, string) { return 200, photoReply("aa77" + uuid.NewString()[:8]) }
+		contact := f.contact(t)
+		contact.Metadata = models.JSONB{"frappe_patients": []any{"PAT 1/2", "PAT-9"}}
+		base := "/api/contacts/" + contact.ID.String() + "/photo"
+		assert.Equal(t, base+"?for=PAT+1%2F2", f.app.buildContactResponse(contact, f.org.ID).AvatarURL)
+		contact.Metadata = models.JSONB{"frappe_patients": []any{}}
+		assert.Equal(t, base, f.app.buildContactResponse(contact, f.org.ID).AvatarURL)
+
+		forMain := func(main string) func(*fastglue.Request) {
+			return func(r *fastglue.Request) { testutil.SetQueryParam(r, "for", main) }
+		}
+		f.photo(t, f.user, contact.ID, "", forMain("PAT-1"))
+		f.photo(t, f.user, contact.ID, "", forMain("PAT-1"))
+		assert.Equal(t, 1, fc.count("photo"), "same main person: from the cache")
+		f.photo(t, f.user, contact.ID, "", forMain("PAT-9"))
+		assert.Equal(t, 2, fc.count("photo"), "someone else chosen: asked again")
+		fc.mu.Lock()
+		defer fc.mu.Unlock()
+		assert.Equal(t, "", fc.requests[1].Args["patient"], "still asked by number; the clinic decides who is main")
+	})
+
 	t.Run("no photo, or the clinic down, is a 404 that isn't asked again at once", func(t *testing.T) {
 		f := newHeldFixture(t)
 		fc, srv := newFakeClinic(t)

@@ -43,7 +43,10 @@ export interface ClinicPatient {
 export interface ClinicContext {
   phone: string
   frappe_url?: string
+  // Patients come main person first: chosen by staff (main_chosen) or the eldest.
   patients: ClinicPatient[]
+  main_patient?: string | null
+  main_chosen?: boolean
   can_create: boolean
   can_link: boolean
   can_book: boolean
@@ -83,7 +86,8 @@ export const useClinicStore = defineStore('clinic', () => {
       context.value = response.data.data
       selectedName.value = readSelected()[phone] || ''
     } catch {
-      if (requestedPhone === phone && !quiet) context.value = null
+      // A failed refresh keeps what is shown; only a first load with no answer shows nothing.
+      if (requestedPhone === phone && !quiet && context.value?.phone !== phone) context.value = null
     } finally {
       if (requestedPhone === phone) isLoading.value = false
     }

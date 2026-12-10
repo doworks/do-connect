@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import {
   X, ExternalLink, CalendarClock, CalendarPlus, CheckCircle2, XCircle, Wallet, Layers, ShieldAlert,
-  ClipboardList, FileText, StickyNote, UserPlus, ArrowLeft, Send, Loader2, Search, CreditCard, Languages, AlertTriangle
+  ClipboardList, FileText, StickyNote, UserPlus, ArrowLeft, Send, Loader2, Search, CreditCard, Languages, AlertTriangle, Star
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
@@ -33,8 +33,21 @@ const busy = ref('')
 // The photo of the patient shown, not just the first on the number.
 const patientPhoto = computed(() => {
   if (!props.contact.avatar_url || !patient.value) return undefined
-  return apiAssetUrl(`${props.contact.avatar_url}?patient=${encodeURIComponent(patient.value.name)}`)
+  const url = props.contact.avatar_url
+  return apiAssetUrl(`${url}${url.includes('?') ? '&' : '?'}patient=${encodeURIComponent(patient.value.name)}`)
 })
+
+// A number several patients share is for one main person: the chat's name,
+// reply language and photo follow them. Staff can choose someone else.
+const sharedNumber = computed(() => (clinic.context?.patients.length || 0) > 1)
+const isMain = computed(() => !!patient.value && clinic.context?.main_patient === patient.value.name)
+
+async function makeMain() {
+  const chosen = patient.value
+  if (!chosen || busy.value === 'main') return
+  await runAction('main', () => clinicService.setMainPatient(chosen.name, props.contact.phone_number),
+    t('clinic.mainSet', { name: chosen.patient_name }))
+}
 
 const isScheduling = computed(() => props.view === 'book' || props.view === 'reschedule')
 const viewTitle = computed(() => t(`clinic.view_${props.view}`))
@@ -284,8 +297,10 @@ const frappeUrl = computed(() => patient.value && clinic.context?.frappe_url
                   ? 'bg-indigo-600 text-white'
                   : 'bg-white/[0.08] text-white/70 light:bg-gray-100 light:text-gray-700'
               ]"
+              :title="member.name === clinic.context!.main_patient ? t('clinic.mainPerson') : undefined"
+              :data-test="member.name === clinic.context!.main_patient ? 'main-chip' : 'member-chip'"
               @click="clinic.select(member.name)"
-            >{{ member.patient_name.split(' ')[0] }} <span class="opacity-70">{{ member.age }}</span></button>
+            ><Star v-if="member.name === clinic.context!.main_patient" class="inline h-3 w-3 -mt-0.5 mr-0.5 fill-amber-400 text-amber-400" />{{ member.patient_name.split(' ')[0] }} <span class="opacity-70">{{ member.age }}</span></button>
           </div>
 
           <div class="flex items-start gap-3">
@@ -308,6 +323,22 @@ const frappeUrl = computed(() => patient.value && clinic.context?.frappe_url
               <Languages class="h-3 w-3" />{{ t('clinic.replyIn') }}
               <span class="font-medium text-foreground">{{ patient.language === 'AR' ? t('clinic.arabic') : t('clinic.english') }}</span>
             </p>
+            <template v-if="sharedNumber">
+              <p v-if="isMain" class="flex items-center gap-1 mt-1 font-medium text-amber-300 light:text-amber-700" data-test="main-person">
+                <Star class="h-3 w-3 fill-current" />{{ t('clinic.mainPerson') }}
+              </p>
+              <button
+                v-else-if="clinic.context?.can_link"
+                type="button"
+                class="inline-flex items-center gap-1 mt-1 font-medium text-sky-300 light:text-sky-700 hover:underline disabled:opacity-60"
+                :title="t('clinic.makeMainHint')"
+                :disabled="busy === 'main'"
+                data-test="make-main"
+                @click="makeMain"
+              >
+                <Loader2 v-if="busy === 'main'" class="h-3 w-3 animate-spin" /><Star v-else class="h-3 w-3" />{{ t('clinic.makeMain') }}
+              </button>
+            </template>
             </div>
           </div>
 

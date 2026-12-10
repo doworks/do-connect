@@ -441,13 +441,15 @@ export const useContactsStore = defineStore('contacts', () => {
 
   // A chat was renamed or retagged elsewhere: by a colleague, or by an
   // integration naming it after the customer record.
-  function applyContactUpdate(update: { contact_id: string; name?: string; tags?: string[] }) {
+  function applyContactUpdate(update: { contact_id: string; name?: string; tags?: string[]; avatar_url?: string }) {
     const changes: Partial<Contact> = {}
     if (typeof update.name === 'string') {
       changes.name = update.name
       changes.profile_name = update.name
     }
     if (Array.isArray(update.tags)) changes.tags = update.tags
+    // A new main person on the number: a new photo address, so the new face loads.
+    if (typeof update.avatar_url === 'string') changes.avatar_url = update.avatar_url
     const contact = contacts.value.find(c => c.id === update.contact_id)
     if (contact) Object.assign(contact, changes)
     if (currentContact.value?.id === update.contact_id) {

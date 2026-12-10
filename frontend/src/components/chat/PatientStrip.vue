@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CalendarClock, CalendarPlus, ChevronDown, Layers, PanelRight, UserPlus, Wallet, ShieldAlert } from 'lucide-vue-next'
+import { CalendarClock, CalendarPlus, ChevronDown, Layers, PanelRight, UserPlus, Wallet, ShieldAlert, Star } from 'lucide-vue-next'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,6 +39,7 @@ const credit = computed(() => patient.value?.balance?.credit || 0)
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuItem v-for="member in others" :key="member.name" @click="clinic.select(member.name)">
+            <Star v-if="member.name === clinic.context.main_patient" class="h-3 w-3 fill-amber-400 text-amber-400" :aria-label="t('clinic.mainPerson')" />
             <span class="font-medium">{{ member.patient_name }}</span>
             <span class="ml-2 text-muted-foreground">{{ member.age }}</span>
           </DropdownMenuItem>

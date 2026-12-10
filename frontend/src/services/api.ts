@@ -352,6 +352,8 @@ export const clinicService = {
   findPatients: (query: string) => api.get('/clinic/find-patients', { params: { query } }),
   createPatient: (data: any) => api.post('/clinic/patients', data),
   linkNumber: (patient: string, phone: string) => api.post('/clinic/link-number', { patient, phone }),
+  // The person a shared number is for: the chat's name, reply language and photo follow them.
+  setMainPatient: (patient: string, phone: string) => api.post('/clinic/main-patient', { patient, phone }),
   frappeLink: (base: string, doctype: string, name: string) =>
     `${base.replace(/\/$/, '')}/app/${doctype.toLowerCase().replace(/ /g, '-')}/${encodeURIComponent(name)}`,
 }
