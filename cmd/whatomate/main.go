@@ -721,6 +721,9 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.PUT("/api/contacts/{id}/pin", app.PinContact)
 	g.DELETE("/api/contacts/{id}/pin", app.UnpinContact)
 	g.DELETE("/api/contacts/{id}/name", app.ResetContactName)
+	g.PUT("/api/contacts/{id}/done", app.MarkContactDone)
+	g.DELETE("/api/contacts/{id}/done", app.ReopenContact)
+	g.GET("/api/messages/search", app.SearchMessages)
 	g.POST("/api/contacts/{id}/messages/{message_id}/reaction", app.SendReaction)
 	g.POST("/api/messages", app.SendMessage) // Legacy route
 	g.POST("/api/messages/template", app.SendTemplateMessage)

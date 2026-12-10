@@ -45,6 +45,10 @@ type ContactResponse struct {
 	LastReplyBy        string     `json:"last_reply_by,omitempty"`
 	LastSendFailed     bool       `json:"last_send_failed"`
 	WaitingSince       *time.Time `json:"waiting_since,omitempty"`
+	DoneAt             *time.Time `json:"done_at,omitempty"`
+	DoneBy             string     `json:"done_by,omitempty"`
+	RemindAt           *time.Time `json:"remind_at,omitempty"`
+	RemindedAt         *time.Time `json:"reminded_at,omitempty"`
 	WhatsAppAccount    string     `json:"whatsapp_account,omitempty"`
 	LastInboundAt      *time.Time `json:"last_inbound_at,omitempty"`
 	ServiceWindowOpen  bool       `json:"service_window_open"`
@@ -123,7 +127,12 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	query = a.scopeAssignedContact(query, userID, orgID)
 
 	filterCounts := a.contactFilterCounts(query.Session(&gorm.Session{}), userID)
-	query = applyContactFilter(query, string(r.RequestCtx.QueryArgs().Peek("filter")), userID)
+	filter := string(r.RequestCtx.QueryArgs().Peek("filter"))
+	// Searching the open list also finds chats marked done.
+	if filter == "open" && search != "" {
+		filter = ""
+	}
+	query = applyContactFilter(query, filter, userID)
 
 	if search != "" {
 		// Limit search string length to prevent abuse
@@ -228,8 +237,17 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	return r.SendEnvelope(envelope)
 }
 
-// applyContactFilter narrows the chat list to one worklist tab.
+// applyContactFilter narrows the chat list to one worklist tab. Every tab but
+// "done" leaves out chats marked done; no filter at all (older clients and
+// integrations) still lists everything.
 func applyContactFilter(query *gorm.DB, filter string, userID uuid.UUID) *gorm.DB {
+	switch filter {
+	case "":
+		return query
+	case "done":
+		return query.Where("done_at IS NOT NULL")
+	}
+	query = query.Where("done_at IS NULL")
 	switch filter {
 	case "unread":
 		return query.Where("marked_unread = true OR EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = contacts.id AND m.direction = 'incoming' AND m.status <> 'read' AND m.deleted_at IS NULL)")
@@ -289,6 +307,10 @@ func applyWorklistFields(response *ContactResponse, contact *models.Contact, own
 	response.LastReplyBy = contact.LastReplyBy
 	response.LastSendFailed = contact.LastSendFailed
 	response.WaitingSince = contact.WaitingSince
+	response.DoneAt = contact.DoneAt
+	response.DoneBy = contact.DoneBy
+	response.RemindAt = contact.RemindAt
+	response.RemindedAt = contact.RemindedAt
 	if contact.AssignedUserID != nil {
 		response.AssignedUserName = ownerNames[*contact.AssignedUserID]
 	}
@@ -699,7 +721,8 @@ func (a *App) markMessagesAsRead(orgID uuid.UUID, contactID uuid.UUID, contact *
 		Update("status", models.MessageStatusRead)
 
 	wasUnread := len(unreadMessages) > 0 || contact.MarkedUnread
-	a.DB.Model(contact).Updates(map[string]any{"is_read": true, "marked_unread": false})
+	// Reading a chat a reminder brought back ends the reminder mark too.
+	a.DB.Model(contact).Updates(map[string]any{"is_read": true, "marked_unread": false, "reminded_at": nil})
 	if wasUnread {
 		a.broadcastReadState(orgID, contactID)
 	}

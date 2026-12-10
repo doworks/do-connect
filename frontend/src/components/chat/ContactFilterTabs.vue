@@ -15,6 +15,8 @@ const filterTabs = computed(() => {
     { key: 'waiting', label: t('chat.filterWaiting'), count: counts.waiting || 0 },
     { key: 'mine', label: t('chat.filterMine'), count: counts.mine || 0 },
     { key: 'unassigned', label: t('chat.filterUnassigned'), count: counts.unassigned || 0 },
+    // Finished chats; no count, it only grows.
+    { key: 'done', label: t('chat.filterDone'), count: 0 },
   ]
 })
 </script>

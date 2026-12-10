@@ -35,6 +35,7 @@ func (a *App) RunMaintenance(ctx context.Context) {
 		}
 		a.ProcessDueDeliveries(ctx)
 		a.ReprocessIncomingMessages(ctx)
+		a.wakeDueReminders(ctx)
 		if run%housekeepingEvery == 0 {
 			a.failStuckSends()
 			a.RetryFailedMediaDownloads(ctx)

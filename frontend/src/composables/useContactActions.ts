@@ -10,6 +10,8 @@ import { useUsersStore } from '@/stores/users'
 
 // The chat whose rename box is open; one box serves the list and the header.
 const renameTarget = ref<Contact | null>(null)
+// The chat whose "remind me" box is open.
+const remindTarget = ref<Contact | null>(null)
 
 // Read / unread, pin and rename from the chat list and the chat header, and
 // who a chat belongs to.
@@ -105,10 +107,57 @@ export function useContactActions() {
     }
   }
 
+  // Fields a done / reopen answer changes on the chat.
+  function doneFields(data: any): Partial<Contact> {
+    return {
+      done_at: data.done_at || undefined,
+      done_by: data.done_by || undefined,
+      remind_at: data.remind_at || undefined,
+      reminded_at: data.reminded_at || undefined,
+      waiting_since: data.waiting_since || undefined,
+      marked_unread: !!data.marked_unread,
+      unread_count: data.unread_count ?? 0,
+    }
+  }
+
+  // Done: off the to-do lists until the patient writes again, or until remindAt.
+  async function markDone(contact: Contact, remindAt?: Date): Promise<boolean> {
+    try {
+      const response = await contactsService.markDone(contact.id, remindAt?.toISOString())
+      patchContact(contact.id, doneFields(response.data.data))
+      contactsStore.fetchContacts()
+      toast.success(remindAt ? t('chat.doneWithReminder') : t('chat.markedDone'), {
+        action: { label: t('chat.undo'), onClick: () => reopen(contact, true) },
+      })
+      return true
+    } catch (error) {
+      toast.error(getErrorMessage(error, t('chat.doneFailed')))
+      return false
+    }
+  }
+
+  async function reopen(contact: Contact, quiet = false): Promise<boolean> {
+    try {
+      const response = await contactsService.reopen(contact.id)
+      patchContact(contact.id, doneFields(response.data.data))
+      contactsStore.fetchContacts()
+      if (!quiet) toast.success(t('chat.reopened'))
+      return true
+    } catch (error) {
+      toast.error(getErrorMessage(error, t('chat.doneFailed')))
+      return false
+    }
+  }
+
+  function openRemind(contact: Contact | null) {
+    remindTarget.value = contact
+  }
+
   const canRename = authStore.hasPermission('contacts', 'write')
 
   return {
     markContactUnread, markContactReadFromList, assigneeFields,
     togglePin, renameTarget, openRename, closeRename, renameContact, resetContactName, canRename,
+    markDone, reopen, remindTarget, openRemind,
   }
 }

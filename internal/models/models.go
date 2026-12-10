@@ -433,6 +433,14 @@ type Contact struct {
 	LastSendFailed bool       `gorm:"default:false" json:"last_send_failed"`
 	WaitingSince   *time.Time `gorm:"index" json:"waiting_since,omitempty"` // Patient wrote and no staff member has replied
 
+	// Done: staff finished with the chat, so it leaves the to-do lists until the
+	// patient writes again. RemindAt brings it back as unread at that time, and
+	// RemindedAt marks a chat a reminder brought back until someone reads it.
+	DoneAt     *time.Time `gorm:"index" json:"done_at,omitempty"`
+	DoneBy     string     `gorm:"size:255" json:"done_by,omitempty"`
+	RemindAt   *time.Time `gorm:"index" json:"remind_at,omitempty"`
+	RemindedAt *time.Time `json:"reminded_at,omitempty"`
+
 	// Marketing opt-out (from Meta user_preferences webhook)
 	MarketingOptOut bool `gorm:"default:false" json:"marketing_opt_out"`
 

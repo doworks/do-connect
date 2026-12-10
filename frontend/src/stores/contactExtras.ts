@@ -15,6 +15,12 @@ export interface ContactExtras {
   assigned_user_name?: string
   // Pinned by the current user: shown first in their chat list.
   pinned?: boolean
+  // Done: off the to-do lists until the patient writes again (or the reminder time).
+  done_at?: string
+  done_by?: string
+  remind_at?: string
+  // Brought back by a reminder, until someone reads it.
+  reminded_at?: string
 }
 
 export interface MessageExtras {
@@ -62,6 +68,10 @@ export function applyMessageToContact(contact: Contact, message: ListMessage) {
     // Mirrors the server's unread count, which excludes already-read
     // messages (e.g. ones the chatbot handled).
     if (message.status !== 'read') {
+      // Something new for staff: a chat marked done comes back (the server does the same).
+      contact.done_at = undefined
+      contact.done_by = undefined
+      contact.remind_at = undefined
       contact.unread_count++
       // The wait starts when staff could first see it.
       contact.waiting_since = contact.waiting_since || new Date().toISOString()

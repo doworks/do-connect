@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, Clock, MailOpen, MailWarning, MoreVertical, Pencil, Pin, PinOff } from 'lucide-vue-next'
+import { AlarmClock, AlertCircle, CheckCheck, Clock, MailOpen, MailWarning, MoreVertical, Pencil, Pin, PinOff, RotateCcw } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import {
   DropdownMenu,
@@ -12,9 +12,10 @@ import { formatPhone } from '@/lib/phone'
 import { assigneeName, contactLanguage, contactTitle, firstName, formatWaiting, senderColor, senderDot } from '@/lib/chatDisplay'
 import { useChatSettings } from '@/composables/useChatSettings'
 import { useContactActions } from '@/composables/useContactActions'
+import { formatRemindAt } from '@/lib/remind'
 
 // The text side of a chat list row: name and reply language, a pin mark, time
-// and a menu on hover (read/unread, pin, rename), the last message with who sent it, the unread
+// and a menu on hover (read/unread, pin, rename, done, remind me), the last message with who sent it, the unread
 // or waiting badge, and the number with the chat's owner. The row itself
 // (the "group" the hover effects follow) is the parent's.
 defineProps<{
@@ -23,7 +24,7 @@ defineProps<{
 }>()
 
 const { defaultCountryCode } = useChatSettings()
-const { markContactUnread, markContactReadFromList, togglePin, openRename, canRename } = useContactActions()
+const { markContactUnread, markContactReadFromList, togglePin, openRename, canRename, markDone, reopen, openRemind } = useContactActions()
 </script>
 
 <template>
@@ -93,6 +94,20 @@ const { markContactUnread, markContactReadFromList, togglePin, openRename, canRe
             <Pencil class="mr-2 h-4 w-4" />
             <span>{{ $t('chat.renameChat') }}</span>
           </DropdownMenuItem>
+          <DropdownMenuItem v-if="contact.done_at" data-test="row-reopen" @click="reopen(contact)">
+            <RotateCcw class="mr-2 h-4 w-4" />
+            <span>{{ $t('chat.reopen') }}</span>
+          </DropdownMenuItem>
+          <template v-else>
+            <DropdownMenuItem data-test="row-done" @click="markDone(contact)">
+              <CheckCheck class="mr-2 h-4 w-4" />
+              <span>{{ $t('chat.markDone') }}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem data-test="row-remind" @click="openRemind(contact)">
+              <AlarmClock class="mr-2 h-4 w-4" />
+              <span>{{ $t('chat.remindMe') }}…</span>
+            </DropdownMenuItem>
+          </template>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
@@ -108,6 +123,23 @@ const { markContactUnread, markContactReadFromList, togglePin, openRename, canRe
         <span v-if="contact.last_send_failed">{{ $t('chat.notDelivered') }}: </span>
         <span dir="auto">{{ contact.last_message_preview || contact.phone_number }}</span>
       </p>
+      <span
+        v-if="contact.reminded_at && !contact.done_at"
+        data-test="row-reminded"
+        class="flex-shrink-0 inline-flex items-center gap-0.5 h-5 px-1.5 rounded-full text-[10px] font-medium bg-amber-500/15 text-amber-400 light:bg-amber-100 light:text-amber-700"
+        :title="$t('chat.remindedHelp')"
+      >
+        <AlarmClock class="h-2.5 w-2.5" />{{ $t('chat.reminder') }}
+      </span>
+      <span
+        v-if="contact.done_at"
+        data-test="row-done-mark"
+        class="flex-shrink-0 inline-flex items-center gap-0.5 h-5 px-1.5 rounded-full text-[10px] font-medium bg-white/[0.08] text-white/60 light:bg-gray-100 light:text-gray-600"
+        :title="contact.done_by ? $t('chat.doneBy', { name: contact.done_by }) : $t('chat.done')"
+      >
+        <template v-if="contact.remind_at"><AlarmClock class="h-2.5 w-2.5" />{{ formatRemindAt(contact.remind_at, $i18n.locale) }}</template>
+        <template v-else><CheckCheck class="h-2.5 w-2.5" />{{ $t('chat.done') }}</template>
+      </span>
       <Badge v-if="contact.unread_count > 0" class="flex-shrink-0 h-5 text-[10px] bg-emerald-500/20 text-emerald-400 light:bg-emerald-100 light:text-emerald-700">
         {{ contact.marked_unread ? '•' : contact.unread_count }}
       </Badge>

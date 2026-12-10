@@ -126,6 +126,11 @@ export const useContactsStore = defineStore('contacts', () => {
   const listFilter = ref('all')
   const filterCounts = ref<Record<string, number>>({})
 
+  // "All" lists the open chats: the ones marked done have their own tab.
+  function listFilterParam() {
+    return listFilter.value === 'all' ? 'open' : listFilter.value
+  }
+
   async function fetchContacts(params?: { search?: string; page?: number; limit?: number; tags?: string }) {
     isLoading.value = true
     try {
@@ -138,7 +143,7 @@ export const useContactsStore = defineStore('contacts', () => {
         limit: contactsLimit.value,
         tags: tagsParam,
         search,
-        filter: listFilter.value === 'all' ? undefined : listFilter.value,
+        filter: listFilterParam(),
         ...params
       })
       // API returns { status: "success", data: { contacts: [...], total: number } }
@@ -166,7 +171,9 @@ export const useContactsStore = defineStore('contacts', () => {
         page: nextPage,
         limit: contactsLimit.value,
         tags: tagsParam,
-        search
+        search,
+        // The next page of the same tab, not of every chat.
+        filter: listFilterParam()
       })
       const data = response.data.data || response.data
       const newContacts = data.contacts || []
@@ -363,6 +370,11 @@ export const useContactsStore = defineStore('contacts', () => {
     if (currentContact.value && currentContact.value.id === message.contact_id && message.direction === 'incoming') {
       currentContact.value.last_inbound_at = laterOf(currentContact.value.last_inbound_at, message.created_at)
       if (opensWindow(message)) currentContact.value.service_window_open = true
+      // The patient wrote again: an open chat marked done comes back too.
+      if (message.status !== 'read') {
+        currentContact.value.done_at = undefined
+        currentContact.value.remind_at = undefined
+      }
     }
 
     // Skip adding to messages array if account filter is active and doesn't match

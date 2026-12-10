@@ -267,7 +267,11 @@ export const contactsService = {
   pin: (id: string) => api.put(`/contacts/${encodeURIComponent(id)}/pin`),
   unpin: (id: string) => api.delete(`/contacts/${encodeURIComponent(id)}/pin`),
   // Undo a name a person typed: back to the clinic's (or WhatsApp's) name.
-  resetName: (id: string) => api.delete(`/contacts/${encodeURIComponent(id)}/name`)
+  resetName: (id: string) => api.delete(`/contacts/${encodeURIComponent(id)}/name`),
+  // Done: off the to-do lists until the patient writes again; remindAt brings it back then.
+  markDone: (id: string, remindAt?: string) =>
+    api.put(`/contacts/${encodeURIComponent(id)}/done`, remindAt ? { remind_at: remindAt } : {}),
+  reopen: (id: string) => api.delete(`/contacts/${encodeURIComponent(id)}/done`)
 }
 
 // Generic Import/Export Service
@@ -375,7 +379,21 @@ export interface SavedToClinic {
   at: string
 }
 
+export interface MessageSearchResult {
+  message_id: string
+  contact_id: string
+  contact_name: string
+  phone_number: string
+  direction: 'incoming' | 'outgoing'
+  message_type: string
+  snippet: string
+  created_at: string
+}
+
 export const messagesService = {
+  // Messages containing some text, newest first, in the chats the user may open.
+  search: (q: string, limit = 30) =>
+    api.get<{ data: { results: MessageSearchResult[]; has_more: boolean } }>('/messages/search', { params: { q, limit } }),
   saveToClinic: (messageId: string, data: { patient: string; kind: string; note?: string }) =>
     api.post<{ data: SavedToClinic }>(`/messages/${messageId}/save-to-clinic`, data),
   forward: (messageId: string, contactIds: string[]) =>

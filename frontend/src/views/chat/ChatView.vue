@@ -103,6 +103,7 @@ import {
   PatientPanel, PatientStrip, ContactFilterTabs, ContactRowBody, ContactListEmpty, ChatHeaderChips, ContactSubtitle,
   ContactMenuItems, NewBelowPill, ClinicEventLine, MessageLabels, MessageSender, MediaRetryButton, HeldNote,
   MessageExtraActions, ColleagueTyping, HeldBanner, ComposerSendButton, MessageToolDialogs, HeldMediaHint, MediaSendButton, RenameContactDialog, RenameButton,
+  DoneButton, RemindDialog, MessageSearchResults, loadUntilMessage,
 } from '@/components/chat/chatExtras'
 import { Hourglass } from 'lucide-vue-next'
 import { contactTitle } from '@/lib/chatDisplay'
@@ -665,6 +666,8 @@ async function selectContact(id: string) {
       // Setup scroll listener for infinite scroll after initial scroll
       messagesScroll.setup()
     }, 50)
+    // Opened from a message search result: go to that message.
+    void jumpToSearchedMessage()
 
     // Fetch notes and session data in parallel (independent requests)
     const [, sessionResult] = await Promise.all([
@@ -736,6 +739,25 @@ async function switchAccount(accountName: string) {
   }
   scrollToBottom(true)
 }
+
+// A message search result opens its chat with ?m=<message id>.
+const searchedMessageId = computed(() => (typeof route.query.m === 'string' ? route.query.m : undefined))
+
+async function jumpToSearchedMessage() {
+  const messageId = searchedMessageId.value
+  const contact = contactsStore.currentContact
+  if (!messageId || !contact || contact.id !== contactId.value) return
+  const found = await loadUntilMessage(contactsStore, contact.id, messageId, selectedAccount.value || undefined)
+  if (searchedMessageId.value !== messageId) return
+  await nextTick()
+  // After the first scroll to the newest message.
+  if (found) setTimeout(() => scrollToMessage(messageId), 120)
+  else toast.info(t('chat.searchMessageGone'))
+  router.replace({ query: { ...route.query, m: undefined } })
+}
+
+// Another result in the chat that is already open.
+watch(searchedMessageId, (messageId) => { if (messageId) void jumpToSearchedMessage() })
 
 function handleContactClick(contact: Contact) {
   router.push(`/chat/${contact.id}`)
@@ -1886,6 +1908,7 @@ async function sendMediaMessage() {
           </div>
 
           <ContactListEmpty v-if="contactsStore.sortedContacts.length === 0" />
+          <MessageSearchResults />
         </div>
       </ScrollArea>
     </div>
@@ -1939,6 +1962,7 @@ async function sendMediaMessage() {
             </div>
           </div>
           <div class="flex items-center gap-1 shrink-0">
+            <DoneButton :contact="contactsStore.currentContact" />
             <CallButton
               v-if="contactsStore.currentContact?.phone_number && selectedAccount && isBusinessCallingEnabled"
               :contact-id="contactsStore.currentContact.id"
@@ -2620,6 +2644,7 @@ async function sendMediaMessage() {
 
     <MessageToolDialogs />
     <RenameContactDialog />
+    <RemindDialog />
     <PatientPanel
       v-if="contactsStore.currentContact && isPatientPanelOpen"
       v-model:view="patientPanelView"

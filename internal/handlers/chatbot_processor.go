@@ -1666,6 +1666,10 @@ func (a *App) saveIncomingMessageAt(account *models.WhatsAppAccount, contact *mo
 	// when it arrived.
 	if message.Status != models.MessageStatusRead {
 		contactUpdates["waiting_since"] = gorm.Expr("COALESCE(waiting_since, ?)", now)
+		// Something new for staff: a chat marked done comes back.
+		for key, value := range reopenUpdates() {
+			contactUpdates[key] = value
+		}
 	}
 	a.DB.Model(contact).Updates(contactUpdates)
 	contact.LastMessageAt = laterTime(contact.LastMessageAt, sentAt)

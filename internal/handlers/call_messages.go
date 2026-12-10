@@ -118,6 +118,7 @@ func (a *App) recordMissedCallMessage(callLog *models.CallLog, contact *models.C
 		"last_direction":       models.DirectionIncoming,
 		"waiting_since":        gorm.Expr("COALESCE(waiting_since, ?)", now),
 	})
+	a.DB.Model(contact).Updates(reopenUpdates())
 	contact.IsRead = false
 	contact.LastMessageAt = &now
 	contact.LastMessagePreview = missedCallPreview
