@@ -108,6 +108,7 @@ import {
 import { Hourglass } from 'lucide-vue-next'
 import { contactTitle } from '@/lib/chatDisplay'
 import { latestArrival, isBefore, revealMessage } from '@/lib/lateMessages'
+import { whatsappTextToHtml } from '@/lib/whatsappText'
 import { provideChatSettings } from '@/composables/useChatSettings'
 import { useContactActions } from '@/composables/useContactActions'
 import { useUnreadTabTitle, askNotificationPermissionOnClick, useNewBelowCount } from '@/composables/useChatAttention'
@@ -2340,7 +2341,7 @@ async function sendMediaMessage() {
                   <span class="chat-bubble-time"><MessageSender :message="message" /><span>{{ formatMessageTime(message.created_at) }}</span></span>
                 </div>
                 <!-- Text content (for text messages or captions) -->
-                <span v-else-if="getMessageContent(message)" class="block whitespace-pre-wrap break-words" dir="auto">{{ getMessageContent(message) }}<span class="chat-bubble-time"><MessageSender :message="message" /><span>{{ formatMessageTime(message.created_at) }}</span><component v-if="message.direction === 'outgoing' && message.status !== 'held'" :is="getMessageStatusIcon(message.status)" :class="['h-4 w-4 status-icon', getMessageStatusClass(message.status)]" /></span></span>
+                <span v-else-if="getMessageContent(message)" class="block whitespace-pre-wrap break-words" dir="auto"><span v-html="whatsappTextToHtml(getMessageContent(message))" /><span class="chat-bubble-time"><MessageSender :message="message" /><span>{{ formatMessageTime(message.created_at) }}</span><component v-if="message.direction === 'outgoing' && message.status !== 'held'" :is="getMessageStatusIcon(message.status)" :class="['h-4 w-4 status-icon', getMessageStatusClass(message.status)]" /></span></span>
                 <MediaRetryButton v-if="message.media_missing && !message.media_url" :message="message" />
                 <!-- Fallback for media without URL -->
                 <span v-else-if="isMediaMessage(message) && !message.media_url" class="text-muted-foreground italic">[{{ message.message_type.charAt(0).toUpperCase() + message.message_type.slice(1) }}]<span class="chat-bubble-time"><MessageSender :message="message" /><span>{{ formatMessageTime(message.created_at) }}</span><component v-if="message.direction === 'outgoing'" :is="getMessageStatusIcon(message.status)" :class="['h-4 w-4 status-icon', getMessageStatusClass(message.status)]" /></span></span>
@@ -2718,7 +2719,7 @@ async function sendMediaMessage() {
             <label class="text-xs font-medium text-muted-foreground">{{ $t('chat.preview') }}</label>
             <div class="chat-bubble chat-bubble-outgoing ml-auto" style="max-width: 100%;">
               <img v-if="templateHeaderPreview" :src="templateHeaderPreview" class="rounded-lg mb-2 max-h-40 w-full object-cover" />
-              <span class="whitespace-pre-wrap break-words text-sm">{{ templatePreview }}</span>
+              <span class="whitespace-pre-wrap break-words text-sm" dir="auto" v-html="whatsappTextToHtml(templatePreview)" />
               <div
                 v-if="selectedTemplate?.buttons?.length"
                 class="interactive-buttons mt-2 -mx-2 -mb-1.5 border-t"
@@ -2769,7 +2770,7 @@ async function sendMediaMessage() {
           <div v-if="cannedPreview || cannedPreviewButtons.length" class="space-y-1">
             <label class="text-xs font-medium text-muted-foreground">{{ $t('chat.preview') }}</label>
             <div id="canned-response-preview" class="chat-bubble chat-bubble-outgoing ml-auto" style="max-width: 100%;">
-              <span v-if="cannedPreview" class="whitespace-pre-wrap break-words text-sm">{{ cannedPreview }}</span>
+              <span v-if="cannedPreview" class="whitespace-pre-wrap break-words text-sm" dir="auto" v-html="whatsappTextToHtml(cannedPreview)" />
               <PreviewButtonGroup
                 v-if="cannedPreviewButtons.length"
                 :buttons="cannedPreviewButtons"
