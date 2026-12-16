@@ -257,7 +257,7 @@ func (a *App) UpdateIVRFlow(r *fastglue.Request) error {
 	// Compare IVR menu nodes for audit
 	var extraChanges []map[string]any
 	if req.Menu != nil {
-		extraChanges = diffIVRMenuNodes(a.DB, oldFlow.Menu, req.Menu)
+		extraChanges = diffIVRMenuNodes(a.DB, orgID, oldFlow.Menu, req.Menu)
 	}
 
 	a.logAudit(orgID, userID,
@@ -267,7 +267,7 @@ func (a *App) UpdateIVRFlow(r *fastglue.Request) error {
 }
 
 // diffIVRMenuNodes compares old and new IVR menu JSONB to find node-level changes
-func diffIVRMenuNodes(db *gorm.DB, oldMenu, newMenu models.JSONB) []map[string]any {
+func diffIVRMenuNodes(db *gorm.DB, orgID uuid.UUID, oldMenu, newMenu models.JSONB) []map[string]any {
 	var changes []map[string]any
 
 	type ivrNode struct {
@@ -379,8 +379,8 @@ func diffIVRMenuNodes(db *gorm.DB, oldMenu, newMenu models.JSONB) []map[string]a
 				displayNew := newVal
 				// Resolve team_id UUIDs to team names
 				if key == "team_id" {
-					displayOld = resolveTeamName(db, fmt.Sprintf("%v", oldVal))
-					displayNew = resolveTeamName(db, fmt.Sprintf("%v", newVal))
+					displayOld = resolveTeamName(db, orgID, fmt.Sprintf("%v", oldVal))
+					displayNew = resolveTeamName(db, orgID, fmt.Sprintf("%v", newVal))
 				}
 				changes = append(changes, map[string]any{
 					"field": label + " → " + key, "old_value": displayOld, "new_value": displayNew,
@@ -392,12 +392,15 @@ func diffIVRMenuNodes(db *gorm.DB, oldMenu, newMenu models.JSONB) []map[string]a
 	return changes
 }
 
-func resolveTeamName(db *gorm.DB, teamID string) string {
+func resolveTeamName(db *gorm.DB, orgID uuid.UUID, teamID string) string {
 	if teamID == "" || teamID == "<nil>" {
 		return "—"
 	}
+	if _, err := uuid.Parse(teamID); err != nil {
+		return teamID
+	}
 	var name string
-	db.Model(&models.Team{}).Where("id = ?", teamID).Pluck("name", &name)
+	db.Model(&models.Team{}).Where("id = ? AND organization_id = ?", teamID, orgID).Pluck("name", &name)
 	if name == "" {
 		return teamID
 	}
@@ -457,7 +460,7 @@ func (a *App) getAudioDir() string {
 
 // UploadIVRAudio handles multipart audio file uploads for IVR greetings.
 func (a *App) UploadIVRAudio(r *fastglue.Request) error {
-	_, _, err := a.requireAuth(r, models.ResourceIVRFlows, models.ActionWrite)
+	orgID, _, err := a.requireAuth(r, models.ResourceIVRFlows, models.ActionWrite)
 	if err != nil {
 		return nil
 	}
@@ -545,7 +548,8 @@ func (a *App) UploadIVRAudio(r *fastglue.Request) error {
 	_ = tmpInput.Close()
 
 	// Transcode to OGG/Opus 48kHz mono for WebRTC compatibility
-	filename := uuid.New().String() + ".ogg"
+	// Named for the organization, so only it can play the file back.
+	filename := orgAudioPrefix(orgID) + uuid.New().String() + ".ogg"
 	filePath := filepath.Join(audioDir, filename)
 
 	if err := transcodeToOpus(tmpInput.Name(), filePath); err != nil {
@@ -562,15 +566,59 @@ func (a *App) UploadIVRAudio(r *fastglue.Request) error {
 	})
 }
 
+// orgAudioPrefix starts the name of every audio file uploaded for an organization.
+func orgAudioPrefix(orgID uuid.UUID) string {
+	return "org_" + orgID.String() + "_"
+}
+
+// orgMayPlayAudio reports whether an organization may fetch an audio file:
+// its own uploads, the server's default hold music and ringback, or (for
+// older files, named before uploads carried the organization) a file its IVR
+// flows or settings use.
+func (a *App) orgMayPlayAudio(orgID uuid.UUID, filename string) bool {
+	if strings.HasPrefix(filename, orgAudioPrefix(orgID)) {
+		return true
+	}
+	if a.Config != nil {
+		for _, file := range []string{a.Config.Calling.HoldMusicFile, a.Config.Calling.RingbackFile} {
+			if file != "" && filepath.Base(file) == filename {
+				return true
+			}
+		}
+	}
+	if strings.HasPrefix(filename, "org_") {
+		return false // another organization's upload
+	}
+	quoted := "%" + likeEscaper.Replace(`"`+filename+`"`) + "%"
+	var flows int64
+	a.DB.Model(&models.IVRFlow{}).
+		Where("organization_id = ? AND (menu::text LIKE ? OR welcome_audio_url LIKE ?)", orgID, quoted, "%"+likeEscaper.Replace(filename)).
+		Count(&flows)
+	if flows > 0 {
+		return true
+	}
+	var orgs int64
+	a.DB.Model(&models.Organization{}).
+		Where("id = ? AND (settings->>'hold_music_file' = ? OR settings->>'ringback_file' = ?)", orgID, filename, filename).
+		Count(&orgs)
+	return orgs > 0
+}
+
+// likeEscaper escapes LIKE wildcards in a literal.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // ServeIVRAudio serves audio files from the IVR audio directory.
 func (a *App) ServeIVRAudio(r *fastglue.Request) error {
-	_, _, err := a.requireAuth(r, models.ResourceIVRFlows, models.ActionRead)
+	orgID, _, err := a.requireAuth(r, models.ResourceIVRFlows, models.ActionRead)
 	if err != nil {
 		return nil
 	}
 
 	filename := r.RequestCtx.UserValue("filename").(string)
 	filename = sanitizeFilename(filename)
+	if !a.orgMayPlayAudio(orgID, filename) {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "File not found", nil, "")
+	}
 
 	// Security: prevent directory traversal and symlink attacks
 	audioDir := a.getAudioDir()
