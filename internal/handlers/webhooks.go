@@ -41,14 +41,44 @@ func validateWebhookURL(rawURL string) error {
 	}
 
 	// Block private/loopback IP literals (e.g. http://127.0.0.1, http://[::1])
-	if ip := net.ParseIP(hostname); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-			ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return fmt.Errorf("URL must not point to internal addresses")
-		}
+	if ip := net.ParseIP(hostname); ip != nil && isInternalIP(ip) {
+		return fmt.Errorf("URL must not point to internal addresses")
 	}
 
 	return nil
+}
+
+// internalNets are ranges that aren't the public internet but that the
+// net.IP checks below don't cover.
+var internalNets = func() []*net.IPNet {
+	var nets []*net.IPNet
+	for _, cidr := range []string{
+		"0.0.0.0/8",     // "this network"
+		"100.64.0.0/10", // carrier-grade NAT, also used by cloud metadata services
+		"198.18.0.0/15", // benchmarking
+		"64:ff9b::/96",  // NAT64, which reaches IPv4 addresses through IPv6
+	} {
+		_, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			panic(err)
+		}
+		nets = append(nets, n)
+	}
+	return nets
+}()
+
+// isInternalIP reports whether an outgoing request must not go to ip.
+func isInternalIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	for _, n := range internalNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // SSRFSafeDialer returns a DialContext function that blocks connections to
@@ -72,8 +102,7 @@ func SSRFSafeDialer() func(ctx context.Context, network, addr string) (net.Conn,
 			if ip == nil {
 				continue
 			}
-			if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-				ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			if isInternalIP(ip) {
 				return nil, fmt.Errorf("connection to private address %s is not allowed", ipStr)
 			}
 		}
