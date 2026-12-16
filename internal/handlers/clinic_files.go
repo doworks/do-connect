@@ -47,6 +47,9 @@ func (a *App) SaveMessageToClinic(r *fastglue.Request) error {
 	if err != nil {
 		return nil
 	}
+	if !a.clinicOn(orgID) {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "The patient panel isn't set up", nil, "")
+	}
 	if viaKey, _ := r.RequestCtx.UserValue(middleware.ContextKeyViaAPIKey).(bool); viaKey {
 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Saving to a patient's file is for signed-in staff", nil, "")
 	}

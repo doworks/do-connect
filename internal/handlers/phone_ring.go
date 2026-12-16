@@ -115,7 +115,7 @@ func (a *App) RingPhones(orgID uuid.UUID, userIDs []uuid.UUID, offer map[string]
 			own[k] = v
 		}
 		own["decline_pass"] = a.declinePass(transferID, phone.UserID, expires)
-		if a.Config != nil && a.Config.Clinic.Enabled() {
+		if a.clinicOn(orgID) {
 			// The ringing screen shows the caller's photo with the same pass.
 			own["photo_path"] = "/api/mobile/call-photo?transfer_id=" + url.QueryEscape(transferID) + "&pass=" + url.QueryEscape(own["decline_pass"])
 		}

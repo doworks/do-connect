@@ -46,8 +46,8 @@ var clinicPhotoSlots = make(chan struct{}, 3)
 // the clinic system. It names the number's main patient (the first the clinic
 // system lists), so when staff choose someone else the address changes and
 // browsers fetch the new face instead of keeping the old one for an hour.
-func (a *App) contactPhotoURL(contactID uuid.UUID, metadata models.JSONB) string {
-	if a.Config == nil || !a.Config.Clinic.Enabled() {
+func (a *App) contactPhotoURL(orgID, contactID uuid.UUID, metadata models.JSONB) string {
+	if !a.clinicOn(orgID) {
 		return ""
 	}
 	url := "/api/contacts/" + contactID.String() + "/photo"
@@ -79,6 +79,9 @@ func (a *App) ContactPhoto(r *fastglue.Request) error {
 	orgID, userID, err := a.getOrgAndUserID(r)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+	}
+	if !a.clinicOn(orgID) {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "No photos without the clinic system", nil, "")
 	}
 	if viaKey, _ := r.RequestCtx.UserValue(middleware.ContextKeyViaAPIKey).(bool); viaKey {
 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Patient photos are for signed-in staff", nil, "")
@@ -118,6 +121,9 @@ func (a *App) MobileCallPhoto(r *fastglue.Request) error {
 	var transfer models.CallTransfer
 	if err := a.DB.Select("id", "organization_id", "contact_id", "caller_phone").Where("id = ?", transferID).First(&transfer).Error; err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Call not found", nil, "")
+	}
+	if !a.clinicOn(transfer.OrganizationID) {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "No photos without the clinic system", nil, "")
 	}
 	return a.sendPhoto(r, transfer.OrganizationID, userID, transfer.CallerPhone, "", photoSize(r), "")
 }
