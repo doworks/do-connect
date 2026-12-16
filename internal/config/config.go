@@ -41,8 +41,14 @@ type Config struct {
 // JavaScript custom actions, company-chosen Meta app secrets (only the
 // [whatsapp] app secret is trusted), and demo simulation. Leave it false on a
 // server that belongs to one company.
+//
+// AllowSignup opens the public sign-up page, where anyone can create a new
+// company and becomes its admin. TrialDays is how long a new company can use
+// the service before choosing a plan (default 14).
 type CloudConfig struct {
-	Shared bool `koanf:"shared"`
+	Shared      bool `koanf:"shared"`
+	AllowSignup bool `koanf:"allow_signup"`
+	TrialDays   int  `koanf:"trial_days"`
 }
 
 // DemoConfig is for a demo server whose sample contacts have made-up numbers.
@@ -342,6 +348,10 @@ func setDefaults(cfg *Config) {
 	if cfg.DefaultAdmin.FullName == "" {
 		cfg.DefaultAdmin.FullName = "Admin"
 	}
+	if cfg.Cloud.TrialDays <= 0 {
+		cfg.Cloud.TrialDays = 14
+	}
+
 	// Cookie defaults
 	if cfg.App.Environment == "production" {
 		cfg.Cookie.Secure = true
