@@ -309,6 +309,12 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	account.IsDefaultOutgoing = req.IsDefaultOutgoing
 	account.UpdatedByID = &userID
 
+	// The account was loaded with its secrets decrypted; store them encrypted.
+	if err := a.encryptAccountSecrets(account); err != nil {
+		a.Log.Error("Failed to encrypt account secrets", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update account", nil, "")
+	}
+
 	if err := a.DB.Save(account).Error; err != nil {
 		if isUniqueViolation(err) {
 			return r.SendErrorEnvelope(fasthttp.StatusConflict, "This number or account name is already in use", nil, "")
@@ -377,9 +383,9 @@ func (a *App) DeleteAccount(r *fastglue.Request) error {
 // TestAccountConnection tests the WhatsApp API connection
 // This validates both PhoneID and BusinessID to ensure all credentials are correct
 func (a *App) TestAccountConnection(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceAccounts, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "account")
@@ -554,9 +560,9 @@ func (a *App) validateAccountCredentials(phoneID, businessID, accessToken, apiVe
 // SubscribeApp subscribes the app to webhooks for the WhatsApp Business Account.
 // This is required after phone number registration to receive incoming messages from Meta.
 func (a *App) SubscribeApp(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceAccounts, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "account")

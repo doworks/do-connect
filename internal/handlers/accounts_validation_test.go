@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
+	"github.com/zerodha/fastglue"
 	"github.com/zerodha/logf"
 	"gorm.io/gorm"
 )
@@ -133,7 +134,7 @@ func TestApp_TestAccountConnection_Success(t *testing.T) {
 	}
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -172,7 +173,7 @@ func TestApp_TestAccountConnection_FallbackToWABA(t *testing.T) {
 	}
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -200,7 +201,7 @@ func TestApp_TestAccountConnection_SandboxFlagged(t *testing.T) {
 	}
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -226,7 +227,7 @@ func TestApp_TestAccountConnection_NotVerifiedRejected(t *testing.T) {
 	}
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -251,7 +252,7 @@ func TestApp_TestAccountConnection_PhoneNotInBusiness(t *testing.T) {
 	}
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -270,7 +271,7 @@ func TestApp_TestAccountConnection_AccountNotFound(t *testing.T) {
 	org := testutil.CreateTestOrganization(t, app.DB)
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", uuid.New().String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -285,7 +286,7 @@ func TestApp_TestAccountConnection_CrossOrgIsolation(t *testing.T) {
 	acc := createTestAccountForValidation(t, app.DB, orgA.ID, "phone-1", "biz-1")
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, orgB.ID, uuid.New())
+	testutil.SetAuthContext(req, orgB.ID, createAdminUser(t, app, orgB.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.TestAccountConnection(req))
@@ -301,7 +302,7 @@ func TestApp_SubscribeApp_Success(t *testing.T) {
 	acc := createTestAccountForValidation(t, app.DB, org.ID, "phone-1", "biz-1")
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.SubscribeApp(req))
@@ -327,7 +328,7 @@ func TestApp_SubscribeApp_MetaFails(t *testing.T) {
 	acc := createTestAccountForValidation(t, app.DB, org.ID, "phone-1", "biz-1")
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.SubscribeApp(req))
@@ -346,7 +347,7 @@ func TestApp_SubscribeApp_AccountNotFound(t *testing.T) {
 	org := testutil.CreateTestOrganization(t, app.DB)
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, createAdminUser(t, app, org.ID).ID)
 	testutil.SetPathParam(req, "id", uuid.New().String())
 
 	require.NoError(t, app.SubscribeApp(req))
@@ -361,7 +362,7 @@ func TestApp_SubscribeApp_CrossOrgIsolation(t *testing.T) {
 	acc := createTestAccountForValidation(t, app.DB, orgA.ID, "phone-1", "biz-1")
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, orgB.ID, uuid.New())
+	testutil.SetAuthContext(req, orgB.ID, createAdminUser(t, app, orgB.ID).ID)
 	testutil.SetPathParam(req, "id", acc.ID.String())
 
 	require.NoError(t, app.SubscribeApp(req))
@@ -478,4 +479,23 @@ func TestApp_CreateAccount_DefaultIncomingFlipsExisting(t *testing.T) {
 	var fresh models.WhatsAppAccount
 	require.NoError(t, app.DB.Where("name = ?", "new-default").First(&fresh).Error)
 	assert.True(t, fresh.IsDefaultIncoming)
+}
+
+// Testing or subscribing an account needs the accounts permission.
+func TestApp_AccountActions_NeedAccountsPermission(t *testing.T) {
+	meta := newFakeMetaServer(t)
+	app := newAppWithMeta(t, meta)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	acc := createTestAccountForValidation(t, app.DB, org.ID, "phone-p", "biz-p")
+
+	for name, call := range map[string]func(*fastglue.Request) error{
+		"test":      app.TestAccountConnection,
+		"subscribe": app.SubscribeApp,
+	} {
+		req := testutil.NewGETRequest(t)
+		testutil.SetAuthContext(req, org.ID, uuid.New())
+		testutil.SetPathParam(req, "id", acc.ID.String())
+		require.NoError(t, call(req))
+		assert.Equal(t, fasthttp.StatusForbidden, testutil.GetResponseStatusCode(req), name)
+	}
 }

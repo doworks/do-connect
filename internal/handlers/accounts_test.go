@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/crypto"
 	"github.com/shridarpatil/whatomate/internal/handlers"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/test/testutil"
@@ -595,4 +596,37 @@ func TestApp_DeleteAccount_CrossOrgIsolation(t *testing.T) {
 	var count int64
 	app.DB.Model(&models.WhatsAppAccount{}).Where("id = ?", account.ID).Count(&count)
 	assert.Equal(t, int64(1), count)
+}
+
+// Updating an account keeps its token and app secret encrypted in the
+// database, including when the request doesn't change them.
+func TestApp_UpdateAccount_SecretsStayEncrypted(t *testing.T) {
+	t.Parallel()
+
+	meta := newFakeMetaOwner(t)
+	app := newTestApp(t, withWhatsApp(meta.client()))
+	app.Config.App.EncryptionKey = "this-is-a-32-character-test-key-XX"
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	encToken, err := crypto.Encrypt("kept-token", app.Config.App.EncryptionKey)
+	require.NoError(t, err)
+	encSecret, err := crypto.Encrypt("kept-secret", app.Config.App.EncryptionKey)
+	require.NoError(t, err)
+	require.NoError(t, app.DB.Model(&models.WhatsAppAccount{}).Where("id = ?", account.ID).
+		Updates(map[string]any{"access_token": encToken, "app_secret": encSecret}).Error)
+
+	req := testutil.NewJSONRequest(t, map[string]any{"name": "Renamed " + account.Name})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	testutil.SetPathParam(req, "id", account.ID.String())
+	require.NoError(t, app.UpdateAccount(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+
+	var stored models.WhatsAppAccount
+	require.NoError(t, app.DB.Where("id = ?", account.ID).First(&stored).Error)
+	assert.True(t, crypto.IsEncrypted(stored.AccessToken), "access token stored in plain text")
+	assert.True(t, crypto.IsEncrypted(stored.AppSecret), "app secret stored in plain text")
+	stored.DecryptSecrets(app.Config.App.EncryptionKey)
+	assert.Equal(t, "kept-token", stored.AccessToken)
+	assert.Equal(t, "kept-secret", stored.AppSecret)
 }
