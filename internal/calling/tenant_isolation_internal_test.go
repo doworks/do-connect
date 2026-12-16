@@ -147,3 +147,35 @@ func TestApplyOrgOverrides_AudioFilesStayInsideAndOwn(t *testing.T) {
 	m.applyOrgOverrides(&s, org, map[string]any{"hold_music_file": "sub/../" + own})
 	assert.Equal(t, filepath.Join("/srv/audio", own), s.HoldMusicFile, "only the base name is used")
 }
+
+// IVR nodes play only bare file names from the audio folder, and an
+// organisation's upload only in that organisation's calls.
+func TestIVRAudioPath_OnlyBareNamesAndOwnUploads(t *testing.T) {
+	m := &Manager{log: testutil.NopLogger(), config: &config.CallingConfig{AudioDir: "/srv/audio"}}
+	org, other := uuid.New(), uuid.New()
+
+	for _, ok := range []string{
+		"0b6f3c1e-5d0a-4c55-9a3e-2f1d2b7c9e10.ogg",
+		"tts_abc123.ogg",
+		"org_" + org.String() + "_" + uuid.NewString() + ".ogg",
+	} {
+		assert.Equal(t, filepath.Join("/srv/audio", ok), m.ivrAudioPath(org, ok), ok)
+	}
+
+	for _, bad := range []string{
+		"org_" + other.String() + "_" + uuid.NewString() + ".ogg",
+		"org_" + org.String() + ".ogg",
+		"../secret.ogg",
+		"sub/greeting.ogg",
+		"/etc/passwd",
+		"..\\greeting.ogg",
+		"..",
+		"",
+	} {
+		assert.Empty(t, m.ivrAudioPath(org, bad), bad)
+	}
+
+	assert.Empty(t, m.ivrAudioPath(uuid.Nil, "org_"+org.String()+"_x.ogg"), "no organisation, no org uploads")
+	m.config.AudioDir = ""
+	assert.Empty(t, m.ivrAudioPath(org, "tts_abc123.ogg"), "no audio folder configured")
+}
