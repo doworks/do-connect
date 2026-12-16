@@ -271,7 +271,7 @@ func TestMessageStatusEvents(t *testing.T) {
 		contact := f.contact(t)
 		message := outgoing(t, f, contact, "wamid.fail")
 
-		f.app.updateMessageStatus("wamid.fail", "failed", []WebhookStatusError{{Code: 131026, Title: "Undeliverable", Message: "Not on WhatsApp"}})
+		f.app.updateMessageStatus(f.org.ID, "wamid.fail", "failed", []WebhookStatusError{{Code: 131026, Title: "Undeliverable", Message: "Not on WhatsApp"}})
 		f.app.WaitForBackgroundTasks()
 
 		data := statusEvent(t, rec, 0)
@@ -289,9 +289,9 @@ func TestMessageStatusEvents(t *testing.T) {
 		contact := f.contact(t)
 		message := outgoing(t, f, contact, "wamid.ok")
 
-		f.app.updateMessageStatus("wamid.ok", "delivered", nil)
+		f.app.updateMessageStatus(f.org.ID, "wamid.ok", "delivered", nil)
 		f.app.WaitForBackgroundTasks()
-		f.app.updateMessageStatus("wamid.ok", "read", nil)
+		f.app.updateMessageStatus(f.org.ID, "wamid.ok", "read", nil)
 		f.app.WaitForBackgroundTasks()
 
 		assert.Equal(t, "delivered", statusEvent(t, rec, 0)["status"])
