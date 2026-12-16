@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -46,6 +46,9 @@ const providerColors: Record<string, string> = {
   custom: 'hover:bg-purple-950 border-purple-800 light:hover:bg-purple-50 light:border-purple-200'
 }
 
+// Which organization's sign-in options to show, from the organization's own link.
+const orgSlug = computed(() => (route.query.org as string) || '')
+
 onMounted(async () => {
   // Check for SSO error in query params
   const ssoError = route.query.sso_error as string
@@ -55,9 +58,9 @@ onMounted(async () => {
     router.replace({ query: { ...route.query, sso_error: undefined } })
   }
 
-  // Fetch enabled SSO providers
+  // Fetch enabled SSO providers (an organization's own sign-in link carries ?org=)
   try {
-    const response = await api.get('/auth/sso/providers')
+    const response = await api.get('/auth/sso/providers', { params: orgSlug.value ? { org: orgSlug.value } : undefined })
     ssoProviders.value = response.data.data || []
   } catch {
     ssoProviders.value = []
@@ -88,7 +91,8 @@ const handleLogin = async () => {
 
 const initiateSSO = (provider: string) => {
   const basePath = ((window as any).__BASE_PATH__ ?? '').replace(/\/$/, '')
-  window.location.href = `${basePath}/api/auth/sso/${provider}/init`
+  const org = orgSlug.value ? `?org=${encodeURIComponent(orgSlug.value)}` : ''
+  window.location.href = `${basePath}/api/auth/sso/${provider}/init${org}`
 }
 </script>
 

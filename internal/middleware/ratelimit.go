@@ -93,10 +93,13 @@ func enforce(opts RateLimitOpts, r *fastglue.Request, key string) *fastglue.Requ
 // When trustProxy is true, it checks X-Forwarded-For and X-Real-IP headers first.
 func extractClientIP(r *fastglue.Request, trustProxy bool) string {
 	if trustProxy {
-		// X-Forwarded-For may contain a chain: "client, proxy1, proxy2"
+		// X-Forwarded-For is a chain "client, proxy1, proxy2" where every hop
+		// appends the address it received the request from. Only the last
+		// entry was written by our own proxy; anything before it came from the
+		// client and can be made up.
 		if xff := string(r.RequestCtx.Request.Header.Peek("X-Forwarded-For")); xff != "" {
-			parts := strings.SplitN(xff, ",", 2)
-			ip := strings.TrimSpace(parts[0])
+			parts := strings.Split(xff, ",")
+			ip := strings.TrimSpace(parts[len(parts)-1])
 			if ip != "" {
 				return ip
 			}
@@ -113,4 +116,28 @@ func extractClientIP(r *fastglue.Request, trustProxy bool) string {
 		return addr
 	}
 	return host
+}
+
+// Allow counts one attempt against key (for example a sign-in email) in a
+// fixed window and reports whether it is still within max. It fails open when
+// Redis is unavailable, like the IP limits.
+func Allow(ctx context.Context, rdb *redis.Client, key string, maxAttempts int, window time.Duration) (bool, time.Duration) {
+	if rdb == nil || maxAttempts <= 0 {
+		return true, 0
+	}
+	count, err := rdb.Incr(ctx, key).Result()
+	if err != nil {
+		return true, 0
+	}
+	if count == 1 {
+		rdb.Expire(ctx, key, window)
+	}
+	if count > int64(maxAttempts) {
+		ttl, err := rdb.TTL(ctx, key).Result()
+		if err != nil || ttl < 0 {
+			ttl = window
+		}
+		return false, ttl
+	}
+	return true, 0
 }

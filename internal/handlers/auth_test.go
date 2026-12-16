@@ -146,14 +146,14 @@ func TestApp_Register_Success(t *testing.T) {
 	org := testutil.CreateTestOrganization(t, app.DB)
 	email := testutil.UniqueEmail("register")
 
-	// Create a default role for the org (Register looks for is_default=true, then falls back to name="agent" + is_system=true)
 	defaultRole := testutil.CreateTestRoleExact(t, app.DB, org.ID, "agent", true, true, nil)
+	token := createTestInvitation(t, app, org.ID, defaultRole.ID, "", time.Hour)
 
 	req := testutil.NewJSONRequest(t, map[string]any{
-		"email":           email,
-		"password":        "securepassword123",
-		"full_name":       "New User",
-		"organization_id": org.ID.String(),
+		"email":     email,
+		"password":  "securepassword123",
+		"full_name": "New User",
+		"invite":    token,
 	})
 
 	err := app.Register(req)
@@ -186,7 +186,7 @@ func TestApp_Register_Success(t *testing.T) {
 	assert.NotEmpty(t, testutil.GetResponseCookie(req, "whm_access"))
 	assert.NotEmpty(t, testutil.GetResponseCookie(req, "whm_refresh"))
 
-	// Verify the user has the default role in the database
+	// Verify the user has the invitation's role in the database
 	userID, err := uuid.Parse(resp.Data.User.ID)
 	require.NoError(t, err)
 	var user models.User
@@ -209,13 +209,14 @@ func TestApp_Register_EmailAlreadyExists_WrongPassword(t *testing.T) {
 
 	// Create a second org to register into
 	org2 := testutil.CreateTestOrganization(t, app.DB)
-	testutil.CreateTestRoleExact(t, app.DB, org2.ID, "agent", true, true, nil)
+	role := testutil.CreateTestRoleExact(t, app.DB, org2.ID, "agent", true, true, nil)
+	token := createTestInvitation(t, app, org2.ID, role.ID, "", time.Hour)
 
 	req := testutil.NewJSONRequest(t, map[string]any{
-		"email":           email,
-		"password":        "wrongpassword123",
-		"full_name":       "Another User",
-		"organization_id": org2.ID.String(),
+		"email":     email,
+		"password":  "wrongpassword123",
+		"full_name": "Another User",
+		"invite":    token,
 	})
 
 	err := app.Register(req)
@@ -231,13 +232,14 @@ func TestApp_Register_ExistingUser_JoinsNewOrg(t *testing.T) {
 
 	// Create a second org with a default role
 	org2 := testutil.CreateTestOrganization(t, app.DB)
-	testutil.CreateTestRoleExact(t, app.DB, org2.ID, "agent", true, true, nil)
+	role := testutil.CreateTestRoleExact(t, app.DB, org2.ID, "agent", true, true, nil)
+	token := createTestInvitation(t, app, org2.ID, role.ID, "", time.Hour)
 
 	req := testutil.NewJSONRequest(t, map[string]any{
-		"email":           email,
-		"password":        "password123",
-		"full_name":       "Same User",
-		"organization_id": org2.ID.String(),
+		"email":     email,
+		"password":  "password123",
+		"full_name": "Same User",
+		"invite":    token,
 	})
 
 	err := app.Register(req)
@@ -246,6 +248,7 @@ func TestApp_Register_ExistingUser_JoinsNewOrg(t *testing.T) {
 
 	// Tokens should be in cookies, not body
 	assert.NotEmpty(t, testutil.GetResponseCookie(req, "whm_access"))
+	assert.Equal(t, org2.ID, parseAccessCookie(t, req).OrganizationID)
 }
 
 func TestApp_Register_InvalidRequestBody(t *testing.T) {

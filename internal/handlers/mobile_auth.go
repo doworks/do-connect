@@ -101,6 +101,9 @@ func (a *App) MobileLogin(r *fastglue.Request) error {
 	if email == "" || req.Password == "" {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Invalid credentials", nil, "")
 	}
+	if a.emailRateLimited(r, "login", email, a.Config.RateLimit.LoginMaxAttempts) {
+		return nil
+	}
 
 	var user models.User
 	if err := a.DB.Where("email = ?", email).First(&user).Error; err != nil {

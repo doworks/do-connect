@@ -22,6 +22,7 @@ import (
 	"golang.org/x/oauth2/github"
 	"golang.org/x/oauth2/google"
 	"golang.org/x/oauth2/microsoft"
+	"gorm.io/gorm"
 )
 
 // OAuth provider configurations (endpoints are hardcoded, only need client credentials)
@@ -103,23 +104,69 @@ var providerDisplayNames = map[string]string{
 	"custom":    "Custom SSO",
 }
 
-// GetPublicSSOProviders returns enabled SSO providers for login page (public, no auth)
+// ssoProviderAllowed reports whether a provider type may be used on this
+// server. On a server shared by many companies a company may not point
+// sign-in at its own identity server.
+func (a *App) ssoProviderAllowed(provider string) bool {
+	return !(provider == "custom" && a.Config.Cloud.Shared)
+}
+
+// enabledSSOConfigs returns the enabled SSO configs a sign-in page may offer.
+// With an organization slug they are that organization's; without one only
+// providers that exactly one organization has turned on are offered, so a
+// server with one company keeps working without the slug in the link.
+func (a *App) enabledSSOConfigs(orgSlug, provider string) ([]models.SSOProvider, error) {
+	query := a.DB.Where("is_enabled = ?", true)
+	if provider != "" {
+		query = query.Where("provider = ?", provider)
+	}
+	if orgSlug != "" {
+		var org models.Organization
+		if err := a.DB.Where("slug = ?", orgSlug).First(&org).Error; err != nil {
+			return nil, nil
+		}
+		query = query.Where("organization_id = ?", org.ID)
+	}
+	var configs []models.SSOProvider
+	if err := query.Order("created_at ASC").Find(&configs).Error; err != nil {
+		return nil, err
+	}
+
+	byProvider := make(map[string][]models.SSOProvider)
+	order := make([]string, 0)
+	for _, c := range configs {
+		if !a.ssoProviderAllowed(c.Provider) {
+			continue
+		}
+		if _, seen := byProvider[c.Provider]; !seen {
+			order = append(order, c.Provider)
+		}
+		byProvider[c.Provider] = append(byProvider[c.Provider], c)
+	}
+	result := make([]models.SSOProvider, 0, len(order))
+	for _, p := range order {
+		// Without an organization, a provider several organizations use is
+		// ambiguous: the person must open their organization's link.
+		if orgSlug == "" && len(byProvider[p]) != 1 {
+			continue
+		}
+		result = append(result, byProvider[p][0])
+	}
+	return result, nil
+}
+
+// GetPublicSSOProviders returns enabled SSO providers for login page (public,
+// no auth). ?org=<slug> picks the organization.
 func (a *App) GetPublicSSOProviders(r *fastglue.Request) error {
-	// Get all enabled SSO providers (deduplicated by provider type)
-	var providers []models.SSOProvider
-	if err := a.DB.Where("is_enabled = ?", true).Find(&providers).Error; err != nil {
+	orgSlug := string(r.RequestCtx.QueryArgs().Peek("org"))
+	configs, err := a.enabledSSOConfigs(orgSlug, "")
+	if err != nil {
 		a.Log.Error("Failed to fetch SSO providers", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to fetch providers", nil, "")
 	}
 
-	// Deduplicate by provider type (in case multiple orgs have same provider)
-	seen := make(map[string]bool)
-	result := make([]SSOProviderPublic, 0)
-	for _, p := range providers {
-		if seen[p.Provider] {
-			continue
-		}
-		seen[p.Provider] = true
+	result := make([]SSOProviderPublic, 0, len(configs))
+	for _, p := range configs {
 		name := providerDisplayNames[p.Provider]
 		if name == "" {
 			name = p.Provider
@@ -133,7 +180,9 @@ func (a *App) GetPublicSSOProviders(r *fastglue.Request) error {
 	return r.SendEnvelope(result)
 }
 
-// InitSSO initiates OAuth flow for a provider
+// InitSSO initiates OAuth flow for a provider. ?org=<slug> picks the
+// organization; it may be left out when only one organization uses the
+// provider.
 func (a *App) InitSSO(r *fastglue.Request) error {
 	provider := r.RequestCtx.UserValue("provider").(string)
 
@@ -143,12 +192,27 @@ func (a *App) InitSSO(r *fastglue.Request) error {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid SSO provider", nil, "")
 		}
 	}
+	if !a.ssoProviderAllowed(provider) {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid SSO provider", nil, "")
+	}
 
-	// Get first enabled SSO provider config for this provider type
-	var ssoConfig models.SSOProvider
-	if err := a.DB.Where("provider = ? AND is_enabled = ?", provider, true).First(&ssoConfig).Error; err != nil {
+	orgSlug := string(r.RequestCtx.QueryArgs().Peek("org"))
+	configs, err := a.enabledSSOConfigs(orgSlug, provider)
+	if err != nil {
+		a.Log.Error("Failed to fetch SSO provider", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to initiate SSO", nil, "")
+	}
+	if len(configs) == 0 {
+		if orgSlug == "" {
+			var count int64
+			a.DB.Model(&models.SSOProvider{}).Where("provider = ? AND is_enabled = ?", provider, true).Count(&count)
+			if count > 1 {
+				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Open your organization's sign-in link to use this provider", nil, "")
+			}
+		}
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "SSO provider not configured or disabled", nil, "")
 	}
+	ssoConfig := configs[0]
 
 	// Generate state token
 	nonce := generateRandomString(32)
@@ -234,8 +298,12 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 	}
 
 	// Get SSO provider config
+	if !a.ssoProviderAllowed(provider) {
+		a.redirectWithError(r, "SSO provider not configured")
+		return nil
+	}
 	var ssoConfig models.SSOProvider
-	if err := a.DB.Where("organization_id = ? AND provider = ?", orgID, provider).First(&ssoConfig).Error; err != nil {
+	if err := a.DB.Where("organization_id = ? AND provider = ? AND is_enabled = ?", orgID, provider, true).First(&ssoConfig).Error; err != nil {
 		a.redirectWithError(r, "SSO provider not configured")
 		return nil
 	}
@@ -279,11 +347,21 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 		}
 	}
 
-	// Find user by email (across all orgs, like regular login)
-	var user models.User
-	if err := a.DB.Where("email = ?", userInfo.Email).First(&user).Error; err != nil {
-		// User doesn't exist - check if auto-create is enabled
-		if !ssoConfig.AllowAutoCreate {
+	// A provider that says the email is not verified is never trusted for it.
+	if userInfo.EmailUnverified {
+		a.redirectWithError(r, "Your email address is not verified with this provider")
+		return nil
+	}
+
+	user, membership, problem := a.findSSOUser(orgID, provider, userInfo)
+	if problem != "" {
+		a.redirectWithError(r, problem)
+		return nil
+	}
+	if user == nil {
+		// Nobody here with this email. Only an email the provider vouches for
+		// may get a new account.
+		if !ssoConfig.AllowAutoCreate || !userInfo.EmailVerified {
 			a.redirectWithError(r, "User not found. Contact your administrator.")
 			return nil
 		}
@@ -302,7 +380,7 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 			return nil
 		}
 
-		user = models.User{
+		user = &models.User{
 			OrganizationID: orgID,
 			Email:          userInfo.Email,
 			FullName:       userInfo.Name,
@@ -313,49 +391,54 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 			SSOProviderID:  userInfo.ID,
 		}
 
-		if err := a.DB.Create(&user).Error; err != nil {
+		if err := a.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(user).Error; err != nil {
+				return err
+			}
+			return tx.Create(&models.UserOrganization{
+				UserID:         user.ID,
+				OrganizationID: orgID,
+				RoleID:         &customRole.ID,
+				IsDefault:      true,
+			}).Error
+		}); err != nil {
 			a.Log.Error("Failed to create SSO user", "error", err, "email", userInfo.Email)
 			a.redirectWithError(r, "Failed to create user account")
 			return nil
 		}
 
-		// Create UserOrganization entry
-		userOrg := models.UserOrganization{
-			UserID:         user.ID,
-			OrganizationID: orgID,
-			RoleID:         &customRole.ID,
-			IsDefault:      true,
-		}
-		if err := a.DB.Create(&userOrg).Error; err != nil {
-			a.Log.Error("Failed to create user organization entry for SSO user", "error", err)
-			// Non-fatal: user was already created
-		}
-
 		a.Log.Info("Created SSO user", "user_id", user.ID, "email", user.Email, "provider", provider)
 	} else {
-		// User exists - update SSO info if not set
-		if user.SSOProvider == "" {
-			user.SSOProvider = provider
-			user.SSOProviderID = userInfo.ID
-			a.DB.Save(&user)
-		}
-
 		// Check if user is active
 		if !user.IsActive {
 			a.redirectWithError(r, "Account is disabled")
 			return nil
 		}
+
+		// Remember the provider account so later sign-ins match on it.
+		if user.SSOProvider == "" && userInfo.ID != "" {
+			user.SSOProvider = provider
+			user.SSOProviderID = userInfo.ID
+			a.DB.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]any{
+				"sso_provider":    provider,
+				"sso_provider_id": userInfo.ID,
+			})
+		}
+
+		// The session is for the organization whose sign-in was used.
+		user.OrganizationID = orgID
+		user.RoleID = membership.RoleID
 	}
 
 	// Generate JWT tokens
-	accessToken, err := a.generateAccessToken(&user)
+	accessToken, err := a.generateAccessToken(user)
 	if err != nil {
 		a.Log.Error("Failed to generate access token", "error", err)
 		a.redirectWithError(r, "Failed to complete authentication")
 		return nil
 	}
 
-	refreshToken, err := a.generateRefreshToken(&user)
+	refreshToken, err := a.generateRefreshToken(user)
 	if err != nil {
 		a.Log.Error("Failed to generate refresh token", "error", err)
 		a.redirectWithError(r, "Failed to complete authentication")
@@ -373,11 +456,52 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 	return nil
 }
 
+// findSSOUser finds the member of orgID that a provider sign-in belongs to.
+// The provider account remembered from an earlier sign-in matches first;
+// otherwise the email does, and then the account must not be linked to a
+// different account at the same provider. People who are not members of the
+// organization are never signed in. A nil user with no problem means nobody
+// has that email yet.
+func (a *App) findSSOUser(orgID uuid.UUID, provider string, info *UserInfo) (*models.User, *models.UserOrganization, string) {
+	const notMember = "You are not a member of this organization. Contact your administrator."
+
+	memberOf := func(user *models.User) (*models.UserOrganization, bool) {
+		var uo models.UserOrganization
+		if err := a.DB.Where("user_id = ? AND organization_id = ?", user.ID, orgID).First(&uo).Error; err != nil {
+			return nil, false
+		}
+		return &uo, true
+	}
+
+	if info.ID != "" {
+		var linked []models.User
+		a.DB.Where("sso_provider = ? AND sso_provider_id = ?", provider, info.ID).Find(&linked)
+		for i := range linked {
+			if uo, ok := memberOf(&linked[i]); ok {
+				return &linked[i], uo, ""
+			}
+		}
+	}
+
+	var user models.User
+	if err := a.DB.Where("email = ?", info.Email).First(&user).Error; err != nil {
+		return nil, nil, ""
+	}
+	if user.SSOProvider == provider && user.SSOProviderID != "" && user.SSOProviderID != info.ID {
+		return nil, nil, "This account is linked to a different sign-in with this provider"
+	}
+	uo, ok := memberOf(&user)
+	if !ok {
+		return nil, nil, notMember
+	}
+	return &user, uo, ""
+}
+
 // GetSSOSettings returns all SSO provider configs for the organization (admin only)
 func (a *App) GetSSOSettings(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var providers []models.SSOProvider
@@ -408,12 +532,15 @@ func (a *App) GetSSOSettings(r *fastglue.Request) error {
 
 // UpdateSSOProvider creates or updates an SSO provider config (admin only)
 func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	provider := r.RequestCtx.UserValue("provider").(string)
+	if !a.ssoProviderAllowed(provider) {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Custom SSO is not available on this server", nil, "")
+	}
 
 	// Validate provider
 	validProviders := []string{"google", "microsoft", "github", "facebook", "custom"}
@@ -497,9 +624,9 @@ func (a *App) UpdateSSOProvider(r *fastglue.Request) error {
 // doesn't ignore deleted_at — a soft-deleted row would block re-creating the
 // same provider until the row is purged.
 func (a *App) DeleteSSOProvider(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceSettingsSSO, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	provider := r.RequestCtx.UserValue("provider").(string)
@@ -565,6 +692,12 @@ type UserInfo struct {
 	ID    string `json:"id"`
 	Email string `json:"email"`
 	Name  string `json:"name"`
+	// EmailVerified is set when the provider vouches that the person owns
+	// the email; only then may a sign-in create an account for it.
+	EmailVerified bool `json:"-"`
+	// EmailUnverified is set when the provider says the email is not
+	// verified; such a sign-in is refused.
+	EmailUnverified bool `json:"-"`
 }
 
 func (a *App) fetchUserInfo(provider string, ssoConfig *models.SSOProvider, token *oauth2.Token) (*UserInfo, error) {
@@ -602,38 +735,69 @@ func (a *App) fetchUserInfo(provider string, ssoConfig *models.SSOProvider, toke
 		return nil, err
 	}
 
-	// Parse based on provider
-	var userInfo UserInfo
 	var rawData map[string]any
 	if err := json.Unmarshal(body, &rawData); err != nil {
 		return nil, err
 	}
 
+	userInfo := parseSSOUserInfo(provider, rawData)
+	// GitHub's profile email is whatever the person typed there; use the
+	// primary verified address from the emails API instead.
+	if provider == "github" {
+		email, err := a.fetchGitHubEmail(token)
+		if err != nil {
+			return nil, err
+		}
+		userInfo.Email = email
+		userInfo.EmailVerified = true
+	}
+
+	if userInfo.Email == "" {
+		return nil, fmt.Errorf("email not provided by SSO provider")
+	}
+
+	return userInfo, nil
+}
+
+// parseSSOUserInfo normalizes a provider's user info and records what the
+// provider says about the email:
+//   - google reports verified_email (or email_verified); only true counts.
+//   - microsoft has no such claim. The sign-in name (userPrincipalName) must
+//     use a domain the person's directory has verified, unlike "mail" which
+//     a directory admin can set to anything, so only it is used; guest
+//     accounts (#EXT#) are ignored. It is not treated as verified: it never
+//     creates an account, only matches an existing member.
+//   - facebook has no claim either and is handled like microsoft.
+//   - custom (OIDC) reports email_verified; false is refused, absent is
+//     trusted because the organization runs that identity server itself.
+func parseSSOUserInfo(provider string, rawData map[string]any) *UserInfo {
+	var userInfo UserInfo
 	switch provider {
 	case "google":
 		userInfo.ID = getString(rawData, "id")
+		if userInfo.ID == "" {
+			userInfo.ID = getString(rawData, "sub")
+		}
 		userInfo.Email = getString(rawData, "email")
 		userInfo.Name = getString(rawData, "name")
+		verified, known := getBool(rawData, "verified_email")
+		if !known {
+			verified, known = getBool(rawData, "email_verified")
+		}
+		userInfo.EmailVerified = known && verified
+		userInfo.EmailUnverified = !userInfo.EmailVerified
 	case "microsoft":
 		userInfo.ID = getString(rawData, "id")
-		userInfo.Email = getString(rawData, "mail")
-		if userInfo.Email == "" {
-			userInfo.Email = getString(rawData, "userPrincipalName")
+		upn := getString(rawData, "userPrincipalName")
+		if !strings.Contains(strings.ToUpper(upn), "#EXT#") {
+			userInfo.Email = upn
 		}
 		userInfo.Name = getString(rawData, "displayName")
 	case "github":
 		userInfo.ID = fmt.Sprintf("%v", rawData["id"])
-		userInfo.Email = getString(rawData, "email")
 		userInfo.Name = getString(rawData, "name")
 		if userInfo.Name == "" {
 			userInfo.Name = getString(rawData, "login")
-		}
-		// GitHub might not return email in user info, need separate API call
-		if userInfo.Email == "" {
-			email, err := a.fetchGitHubEmail(token)
-			if err == nil {
-				userInfo.Email = email
-			}
 		}
 	case "facebook":
 		userInfo.ID = getString(rawData, "id")
@@ -649,13 +813,11 @@ func (a *App) fetchUserInfo(provider string, ssoConfig *models.SSOProvider, toke
 		if userInfo.Name == "" {
 			userInfo.Name = getString(rawData, "preferred_username")
 		}
+		verified, known := getBool(rawData, "email_verified")
+		userInfo.EmailVerified = !known || verified
+		userInfo.EmailUnverified = known && !verified
 	}
-
-	if userInfo.Email == "" {
-		return nil, fmt.Errorf("email not provided by SSO provider")
-	}
-
-	return &userInfo, nil
+	return &userInfo
 }
 
 func (a *App) fetchGitHubEmail(token *oauth2.Token) (string, error) {
@@ -732,6 +894,22 @@ func generateRandomString(n int) string {
 		panic("crypto/rand.Read failed: " + err.Error())
 	}
 	return base64.URLEncoding.EncodeToString(b)[:n]
+}
+
+// getBool reads a boolean claim; some providers send it as a string.
+func getBool(data map[string]any, key string) (value, known bool) {
+	switch v := data[key].(type) {
+	case bool:
+		return v, true
+	case string:
+		switch strings.ToLower(v) {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func getString(data map[string]any, key string) string {

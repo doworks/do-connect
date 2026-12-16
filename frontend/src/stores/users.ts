@@ -34,6 +34,8 @@ export interface CreateUserData {
 export interface UpdateUserData {
   email?: string
   password?: string
+  // Required when people change their own email or password.
+  current_password?: string
   full_name?: string
   role_id?: string
   is_active?: boolean

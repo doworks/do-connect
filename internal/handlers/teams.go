@@ -275,9 +275,12 @@ func (a *App) DeleteTeam(r *fastglue.Request) error {
 		return nil
 	}
 
-	// Load team for audit log before deleting
+	// Load the team in this organization first: nothing is touched for a team
+	// that belongs elsewhere.
 	var teamForAudit models.Team
-	a.DB.Where("id = ? AND organization_id = ?", teamID, orgID).First(&teamForAudit)
+	if err := a.DB.Where("id = ? AND organization_id = ?", teamID, orgID).First(&teamForAudit).Error; err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Team not found", nil, "")
+	}
 
 	// Delete team members first
 	if err := a.DB.Where("team_id = ?", teamID).Delete(&models.TeamMember{}).Error; err != nil {

@@ -229,8 +229,32 @@ function getConfiguredProvider(providerKey: string): SSOProvider | undefined {
   return providers.value.find(p => p.provider === providerKey)
 }
 
+// The sign-in page link that offers this organization's providers. Needed
+// when several organizations on the server use the same provider.
+const orgLoginLink = ref('')
+async function loadOrgLoginLink() {
+  try {
+    const response = await api.get('/organizations/current')
+    const org = response.data.data || response.data
+    if (!org?.slug) return
+    const basePath = ((window as any).__BASE_PATH__ ?? import.meta.env.BASE_URL ?? '').replace(/\/$/, '')
+    orgLoginLink.value = `${window.location.origin}${basePath}/login?org=${encodeURIComponent(org.slug)}`
+  } catch {
+    orgLoginLink.value = ''
+  }
+}
+async function copyOrgLoginLink() {
+  try {
+    await navigator.clipboard.writeText(orgLoginLink.value)
+    toast.success(t('common.copiedToClipboard'))
+  } catch {
+    toast.error(t('common.clipboardFailed'))
+  }
+}
+
 onMounted(() => {
   fetchProviders()
+  loadOrgLoginLink()
 })
 </script>
 
@@ -259,6 +283,13 @@ onMounted(() => {
               <p class="text-blue-300 light:text-blue-700">
                 {{ $t('sso.configurationDesc') }}
               </p>
+              <div v-if="orgLoginLink" class="mt-2 flex flex-wrap items-center gap-2 text-blue-300 light:text-blue-700" data-test="org-login-link">
+                <span>{{ $t('sso.orgLoginLink') }}</span>
+                <code class="font-mono text-xs break-all">{{ orgLoginLink }}</code>
+                <Button variant="ghost" size="sm" class="h-6 px-2" :aria-label="$t('common.copy')" @click="copyOrgLoginLink">
+                  <Copy class="h-3 w-3" />
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>

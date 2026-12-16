@@ -70,6 +70,11 @@ const isSuperAdmin = computed(() => authStore.user?.is_super_admin || false)
 const isSelf = computed(() => user.value?.id === currentUserId.value)
 const isMember = computed(() => user.value?.is_member || false)
 
+// People changing their own email or password confirm it with the current one.
+const currentPassword = ref('')
+const needsCurrentPassword = computed(() =>
+  isSelf.value && !isMember.value && (!!form.value.password || (!!user.value && form.value.email.trim() !== user.value.email)))
+
 const form = ref({
   full_name: '',
   email: '',
@@ -136,6 +141,11 @@ async function save() {
     return
   }
 
+  if (needsCurrentPassword.value && !currentPassword.value) {
+    toast.error(t('users.currentPasswordRequired'))
+    return
+  }
+
   isSaving.value = true
   try {
     const data: Record<string, unknown> = {
@@ -145,9 +155,11 @@ async function save() {
       is_active: form.value.is_active,
     }
     if (form.value.password) data.password = form.value.password
+    if (needsCurrentPassword.value) data.current_password = currentPassword.value
     if (isSuperAdmin.value) data.is_super_admin = form.value.is_super_admin
 
     await usersStore.updateUser(user.value.id, data)
+    currentPassword.value = ''
     toast.success(t('common.updatedSuccess', { resource: t('resources.User') }))
     await loadUser()
   } catch (e) {
@@ -244,7 +256,12 @@ onMounted(async () => {
               {{ $t('users.password') }}
               <span class="text-muted-foreground">{{ $t('users.keepExisting') }}</span>
             </Label>
-            <Input v-model="form.password" type="password" :placeholder="$t('users.passwordPlaceholder')" :disabled="!canWrite" />
+            <Input v-model="form.password" type="password" :placeholder="$t('users.passwordPlaceholder')" :disabled="!canWrite" autocomplete="new-password" />
+          </div>
+          <div v-if="needsCurrentPassword" class="space-y-1.5" data-test="current-password">
+            <Label class="text-xs">{{ $t('users.currentPassword') }} <span class="text-destructive">*</span></Label>
+            <Input v-model="currentPassword" type="password" autocomplete="current-password" />
+            <p class="text-xs text-muted-foreground">{{ $t('users.currentPasswordHint') }}</p>
           </div>
           <div class="space-y-1.5">
             <Label class="text-xs">{{ $t('users.role') }} <span class="text-destructive">*</span></Label>

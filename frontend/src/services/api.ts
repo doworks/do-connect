@@ -159,6 +159,39 @@ api.interceptors.response.use(
 // API service methods
 export const authService = {
   getWSToken: () => api.get('/auth/ws-token'),
+  // Public: whether an invitation link still works, and for which organization.
+  checkInvitation: (token: string) =>
+    api.post<{ data: InvitationCheck }>('/auth/invitation', { token }),
+}
+
+export type InvitationStatus = 'pending' | 'used' | 'revoked' | 'expired' | 'invalid'
+
+export interface InvitationCheck {
+  status: InvitationStatus
+  organization_name?: string
+  email?: string
+  expires_at?: string
+}
+
+export interface Invitation {
+  id: string
+  role_id: string
+  role_name: string
+  email?: string
+  status: InvitationStatus
+  expires_at: string
+  used_at?: string
+  revoked_at?: string
+  created_at: string
+  // Only in the answer to creating it; shown once.
+  token?: string
+}
+
+export const invitationsService = {
+  list: () => api.get<{ data: { invitations: Invitation[] } }>('/invitations'),
+  create: (data: { role_id?: string; email?: string }) =>
+    api.post<{ data: Invitation }>('/invitations', data),
+  revoke: (id: string) => api.delete(`/invitations/${id}`),
 }
 
 export interface MobileDevice {
@@ -196,7 +229,7 @@ export const usersService = {
   get: (id: string) => api.get(`/users/${id}`),
   create: (data: { email: string; password: string; full_name: string; role_id?: string }) =>
     api.post('/users', data),
-  update: (id: string, data: { email?: string; password?: string; full_name?: string; role_id?: string; is_active?: boolean }) =>
+  update: (id: string, data: { email?: string; password?: string; current_password?: string; full_name?: string; role_id?: string; is_active?: boolean }) =>
     api.put(`/users/${id}`, data),
   delete: (id: string) => api.delete(`/users/${id}`),
   me: () => api.get('/me'),

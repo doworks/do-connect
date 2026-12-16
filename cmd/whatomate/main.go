@@ -516,6 +516,9 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 		g.POST("/api/auth/register", withRateLimit(app.Register, middleware.RateLimitOpts{
 			Redis: rdb, Log: lo, Max: cfg.RateLimit.RegisterMaxAttempts, Window: window, KeyPrefix: "register", TrustProxy: cfg.RateLimit.TrustProxy,
 		}))
+		g.POST("/api/auth/invitation", withRateLimit(app.CheckInvitation, middleware.RateLimitOpts{
+			Redis: rdb, Log: lo, Max: cfg.RateLimit.RegisterMaxAttempts, Window: window, KeyPrefix: "invitation", TrustProxy: cfg.RateLimit.TrustProxy,
+		}))
 		g.POST("/api/auth/refresh", withRateLimit(app.RefreshToken, middleware.RateLimitOpts{
 			Redis: rdb, Log: lo, Max: cfg.RateLimit.RefreshMaxAttempts, Window: window, KeyPrefix: "refresh", TrustProxy: cfg.RateLimit.TrustProxy,
 		}))
@@ -528,6 +531,7 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	} else {
 		g.POST("/api/auth/login", app.Login)
 		g.POST("/api/auth/register", app.Register)
+		g.POST("/api/auth/invitation", app.CheckInvitation)
 		g.POST("/api/auth/refresh", app.RefreshToken)
 		g.POST("/api/mobile/login", app.MobileLogin)
 		g.POST("/api/mobile/refresh", app.MobileRefresh)
@@ -572,7 +576,7 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 		path := string(r.RequestCtx.Path())
 		// Skip auth for public routes
 		if path == "/health" || path == "/ready" ||
-			path == "/api/auth/login" || path == "/api/auth/register" || path == "/api/auth/refresh" ||
+			path == "/api/auth/login" || path == "/api/auth/register" || path == "/api/auth/invitation" || path == "/api/auth/refresh" ||
 			path == "/api/auth/logout" || path == "/api/webhook" || path == "/ws" ||
 			path == "/api/mobile/login" || path == "/api/mobile/refresh" || path == "/api/mobile/logout" ||
 			path == "/api/mobile/call-decline" || path == "/api/mobile/call-photo" {
@@ -655,6 +659,11 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.GET("/api/users/{id}", app.GetUser)
 	g.PUT("/api/users/{id}", app.UpdateUser)
 	g.DELETE("/api/users/{id}", app.DeleteUser)
+
+	// Invitation links (people with users:write)
+	g.GET("/api/invitations", app.ListInvitations)
+	g.POST("/api/invitations", app.CreateInvitation)
+	g.DELETE("/api/invitations/{id}", app.RevokeInvitation)
 
 	// Roles & Permissions (admin only - enforced by middleware)
 	g.GET("/api/roles", app.ListRoles)

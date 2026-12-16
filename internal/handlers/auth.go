@@ -2,7 +2,12 @@ package handlers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -12,6 +17,7 @@ import (
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // LoginRequest represents login credentials
@@ -20,12 +26,13 @@ type LoginRequest struct {
 	Password string `json:"password" validate:"required,min=12"`
 }
 
-// RegisterRequest represents registration data
+// RegisterRequest represents registration data. The organization and role
+// come from the invitation, never from the request.
 type RegisterRequest struct {
-	Email          string    `json:"email" validate:"required,email"`
-	Password       string    `json:"password" validate:"required,min=12"`
-	FullName       string    `json:"full_name" validate:"required"`
-	OrganizationID uuid.UUID `json:"organization_id" validate:"required"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	FullName string `json:"full_name"`
+	Invite   string `json:"invite"`
 }
 
 // CookieAuthResponse represents authentication response when tokens are in cookies.
@@ -46,6 +53,9 @@ func (a *App) Login(r *fastglue.Request) error {
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
 	}
+	if a.emailRateLimited(r, "login", req.Email, a.Config.RateLimit.LoginMaxAttempts) {
+		return nil
+	}
 
 	// Find user by email with role preloaded
 	var user models.User
@@ -53,6 +63,27 @@ func (a *App) Login(r *fastglue.Request) error {
 		// Run dummy bcrypt to prevent timing-based account enumeration
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), []byte(req.Password))
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Invalid credentials", nil, "")
+	}
+
+	// Check if user is active
+	if !user.IsActive {
+		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Account is disabled", nil, "")
+	}
+
+	// Verify password
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Invalid credentials", nil, "")
+	}
+
+	// Sign in to an organization the person still belongs to.
+	if !a.useMemberOrg(&user) {
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "You are not a member of any organization", nil, "")
+	}
+	if user.Role == nil && user.RoleID != nil {
+		var role models.CustomRole
+		if err := a.DB.Where("id = ?", *user.RoleID).First(&role).Error; err == nil {
+			user.Role = &role
+		}
 	}
 
 	// Load permissions from cache
@@ -73,16 +104,6 @@ func (a *App) Login(r *fastglue.Request) error {
 			}
 			user.Role.Permissions = permissions
 		}
-	}
-
-	// Check if user is active
-	if !user.IsActive {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Account is disabled", nil, "")
-	}
-
-	// Verify password
-	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Invalid credentials", nil, "")
 	}
 
 	// Generate tokens
@@ -106,30 +127,53 @@ func (a *App) Login(r *fastglue.Request) error {
 	})
 }
 
-// Register creates a new user in an existing organization
+// minPasswordLength is the shortest password accepted at sign-up.
+const minPasswordLength = 8
+
+// registerInvitationInvalid is the answer when an invitation link can't be used.
+const registerInvitationInvalid = "This invitation link is no longer valid. Ask your administrator for a new one."
+
+// Register signs someone up through an invitation link: a new account joins
+// the invitation's organization with its role, and an existing account joins
+// it after giving its correct password. The link works once.
 func (a *App) Register(r *fastglue.Request) error {
 	var req RegisterRequest
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
 	}
+	req.Email = strings.TrimSpace(req.Email)
+	req.FullName = strings.TrimSpace(req.FullName)
 
-	if req.OrganizationID == uuid.Nil {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "organization_id is required", nil, "")
+	if req.Invite == "" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "An invitation link is required to sign up", nil, "")
+	}
+	if req.Email == "" || req.Password == "" || req.FullName == "" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Email, password, and full_name are required", nil, "")
+	}
+	if !validEmail(req.Email) {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid email format", nil, "")
+	}
+	if len(req.Password) < minPasswordLength {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, fmt.Sprintf("Password must be at least %d characters", minPasswordLength), nil, "")
+	}
+	if len(req.Password) > 72 {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Password must be at most 72 characters", nil, "")
+	}
+	if a.emailRateLimited(r, "register", req.Email, a.Config.RateLimit.RegisterMaxAttempts) {
+		return nil
 	}
 
-	// Validate the organization exists
-	var org models.Organization
-	if err := a.DB.Where("id = ?", req.OrganizationID).First(&org).Error; err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Organization not found", nil, "")
+	inv, org, status := a.lookupInvitation(req.Invite)
+	if status != "pending" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, registerInvitationInvalid, nil, "")
+	}
+	if inv.Email != "" && !strings.EqualFold(inv.Email, req.Email) {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "This invitation is for a different email address", nil, "")
 	}
 
-	// Get the org's default role
-	var defaultRole models.CustomRole
-	if err := a.DB.Where("organization_id = ? AND is_default = ?", req.OrganizationID, true).First(&defaultRole).Error; err != nil {
-		if err := a.DB.Where("organization_id = ? AND name = ? AND is_system = ?", req.OrganizationID, "agent", true).First(&defaultRole).Error; err != nil {
-			a.Log.Error("Failed to find default role", "error", err)
-			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to find default role", nil, "")
-		}
+	var role models.CustomRole
+	if err := a.DB.Where("id = ? AND organization_id = ?", inv.RoleID, org.ID).First(&role).Error; err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, registerInvitationInvalid, nil, "")
 	}
 
 	// Check if email already exists
@@ -137,7 +181,7 @@ func (a *App) Register(r *fastglue.Request) error {
 	if err := a.DB.Where("email = ?", req.Email).First(&existingUser).Error; err == nil {
 		// User exists — verify password and add to this org
 		if err := bcrypt.CompareHashAndPassword([]byte(existingUser.PasswordHash), []byte(req.Password)); err != nil {
-			return r.SendErrorEnvelope(fasthttp.StatusConflict, "An account with this email already exists. Please sign in and ask your organization admin to add you.", nil, "")
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "An account with this email already exists. Enter its password to join, or sign in and ask your organization admin to add you.", nil, "")
 		}
 
 		// Check if user account is disabled
@@ -145,33 +189,50 @@ func (a *App) Register(r *fastglue.Request) error {
 			return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Account is disabled", nil, "")
 		}
 
-		// Check if already a member of this org
-		var count int64
-		a.DB.Model(&models.UserOrganization{}).
-			Where("user_id = ? AND organization_id = ?", existingUser.ID, req.OrganizationID).
-			Count(&count)
-		if count > 0 {
-			return r.SendErrorEnvelope(fasthttp.StatusConflict, "You are already a member of this organization", nil, "")
+		// Look up the membership including removed ones: the unique index
+		// covers them too, so a removed member's row is brought back.
+		var existing models.UserOrganization
+		revive := false
+		if err := a.DB.Unscoped().
+			Where("user_id = ? AND organization_id = ?", existingUser.ID, org.ID).
+			First(&existing).Error; err == nil {
+			if !existing.DeletedAt.Valid {
+				return r.SendErrorEnvelope(fasthttp.StatusConflict, "You are already a member of this organization", nil, "")
+			}
+			revive = true
 		}
 
-		// Add as member with default role
-		userOrg := models.UserOrganization{
-			UserID:         existingUser.ID,
-			OrganizationID: req.OrganizationID,
-			RoleID:         &defaultRole.ID,
-			IsDefault:      false,
-		}
-		if err := a.DB.Create(&userOrg).Error; err != nil {
+		if err := a.DB.Transaction(func(tx *gorm.DB) error {
+			if err := useInvitation(tx, inv.ID, existingUser.ID); err != nil {
+				return err
+			}
+			if revive {
+				return tx.Unscoped().Model(&existing).Updates(map[string]any{
+					"deleted_at": nil,
+					"role_id":    role.ID,
+				}).Error
+			}
+			return tx.Create(&models.UserOrganization{
+				UserID:         existingUser.ID,
+				OrganizationID: org.ID,
+				RoleID:         &role.ID,
+				IsDefault:      false,
+			}).Error
+		}); err != nil {
+			if errors.Is(err, errInvitationGone) {
+				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, registerInvitationInvalid, nil, "")
+			}
 			a.Log.Error("Failed to add existing user to organization", "error", err)
 			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to join organization", nil, "")
 		}
+		a.InvalidateUserPermissionsCache(existingUser.ID)
 
-		a.Log.Info("Existing user joined organization", "user_id", existingUser.ID, "org_id", req.OrganizationID)
+		a.Log.Info("Existing user joined organization", "user_id", existingUser.ID, "org_id", org.ID)
 
 		// Set org context to the new org for token generation
-		existingUser.OrganizationID = req.OrganizationID
-		existingUser.Role = &defaultRole
-		existingUser.RoleID = &defaultRole.ID
+		existingUser.OrganizationID = org.ID
+		existingUser.Role = &role
+		existingUser.RoleID = &role.ID
 
 		accessToken, err := a.generateAccessToken(&existingUser)
 		if err != nil {
@@ -192,8 +253,12 @@ func (a *App) Register(r *fastglue.Request) error {
 		})
 	}
 
-	// New user — run dummy bcrypt to prevent timing-based account enumeration
-	_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"), []byte(req.Password))
+	// A deleted account keeps its email; it can't be signed up for again here.
+	var deletedCount int64
+	a.DB.Unscoped().Model(&models.User{}).Where("email = ? AND deleted_at IS NOT NULL", req.Email).Count(&deletedCount)
+	if deletedCount > 0 {
+		return r.SendErrorEnvelope(fasthttp.StatusConflict, "An account with this email already exists. Enter its password to join, or sign in and ask your organization admin to add you.", nil, "")
+	}
 
 	// Create account
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -202,47 +267,39 @@ func (a *App) Register(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
 
-	tx := a.DB.Begin()
-	if tx.Error != nil {
-		a.Log.Error("Failed to begin transaction", "error", tx.Error)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
-	}
-
 	user := models.User{
-		OrganizationID: req.OrganizationID,
+		OrganizationID: org.ID,
 		Email:          req.Email,
 		PasswordHash:   string(hashedPassword),
 		FullName:       req.FullName,
-		RoleID:         &defaultRole.ID,
+		RoleID:         &role.ID,
 		IsActive:       true,
 	}
 
-	if err := tx.Create(&user).Error; err != nil {
-		tx.Rollback()
-		a.Log.Error("Failed to create user", "error", err, "email", req.Email, "org_id", req.OrganizationID)
+	if err := a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&user).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&models.UserOrganization{
+			UserID:         user.ID,
+			OrganizationID: org.ID,
+			RoleID:         &role.ID,
+			IsDefault:      true,
+		}).Error; err != nil {
+			return err
+		}
+		return useInvitation(tx, inv.ID, user.ID)
+	}); err != nil {
+		if errors.Is(err, errInvitationGone) {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, registerInvitationInvalid, nil, "")
+		}
+		a.Log.Error("Failed to create user", "error", err, "org_id", org.ID)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
 
-	userOrg := models.UserOrganization{
-		UserID:         user.ID,
-		OrganizationID: req.OrganizationID,
-		RoleID:         &defaultRole.ID,
-		IsDefault:      true,
-	}
-	if err := tx.Create(&userOrg).Error; err != nil {
-		tx.Rollback()
-		a.Log.Error("Failed to create user organization entry", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
-	}
+	a.Log.Info("Registration completed", "user_id", user.ID, "org_id", org.ID)
 
-	if err := tx.Commit().Error; err != nil {
-		a.Log.Error("Failed to commit transaction", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
-	}
-
-	a.Log.Info("Registration completed", "user_id", user.ID, "org_id", req.OrganizationID)
-
-	user.Role = &defaultRole
+	user.Role = &role
 
 	accessToken, err := a.generateAccessToken(&user)
 	if err != nil {
@@ -341,6 +398,10 @@ func (a *App) RefreshToken(r *fastglue.Request) error {
 			}
 		}
 	}
+	// Someone removed from their home organization keeps no session there.
+	if !user.IsSuperAdmin && !a.isMemberOf(user.ID, user.OrganizationID) {
+		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "You are no longer a member of this organization", nil, "")
+	}
 
 	// Generate new tokens (rotation: new refresh token with new JTI)
 	accessToken, err := a.generateAccessToken(&user)
@@ -360,6 +421,66 @@ func (a *App) RefreshToken(r *fastglue.Request) error {
 		ExpiresIn: a.Config.JWT.AccessExpiryMins * 60,
 		User:      user,
 	})
+}
+
+// emailRateLimited counts a sign-in or sign-up attempt for one email address,
+// on top of the per-address limits, so spreading guesses over many addresses
+// doesn't help. It applies when rate limiting is on, and always on a shared
+// server. When the limit is reached it sends 429 and returns true.
+func (a *App) emailRateLimited(r *fastglue.Request, kind, email string, maxAttempts int) bool {
+	if !a.Config.RateLimit.Enabled && !a.Config.Cloud.Shared {
+		return false
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return false
+	}
+	window := time.Duration(a.Config.RateLimit.WindowSeconds) * time.Second
+	if window <= 0 {
+		window = time.Minute
+	}
+	sum := sha256.Sum256([]byte(email))
+	key := "ratelimit:" + kind + "_email:" + hex.EncodeToString(sum[:])
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ok, retry := middleware.Allow(ctx, a.Redis, key, maxAttempts, window)
+	if ok {
+		return false
+	}
+	r.RequestCtx.Response.Header.Set("Retry-After", strconv.Itoa(max(int(retry.Seconds()), 1)))
+	_ = r.SendErrorEnvelope(fasthttp.StatusTooManyRequests, "Too many requests. Please try again later.", nil, "")
+	return true
+}
+
+// isMemberOf reports whether the user holds a live membership in the org.
+func (a *App) isMemberOf(userID, orgID uuid.UUID) bool {
+	var count int64
+	if err := a.DB.Model(&models.UserOrganization{}).
+		Where("user_id = ? AND organization_id = ?", userID, orgID).
+		Count(&count).Error; err != nil {
+		return false
+	}
+	return count > 0
+}
+
+// useMemberOrg points user at an organization they still belong to: their
+// home organization when they are a member there, otherwise their default
+// (or oldest) other membership. Super admins may use any organization. It
+// returns false when the person belongs to no organization at all.
+func (a *App) useMemberOrg(user *models.User) bool {
+	if user.IsSuperAdmin || a.isMemberOf(user.ID, user.OrganizationID) {
+		return true
+	}
+	var userOrg models.UserOrganization
+	if err := a.DB.Where("user_id = ?", user.ID).
+		Order("is_default DESC, created_at ASC").
+		First(&userOrg).Error; err != nil {
+		return false
+	}
+	user.OrganizationID = userOrg.OrganizationID
+	user.RoleID = userOrg.RoleID
+	user.Role = nil
+	return true
 }
 
 func (a *App) generateAccessToken(user *models.User) (string, error) {
@@ -582,6 +703,10 @@ func (a *App) GetWSToken(r *fastglue.Request) error {
 	// it, so resolve the active org rather than trusting the JWT's default.
 	orgID, err := a.getOrgID(r)
 	if err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+	}
+	// Live updates are only for current members of the organization.
+	if !a.IsSuperAdmin(userID) && !a.isMemberOf(userID, orgID) {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
 	}
 
