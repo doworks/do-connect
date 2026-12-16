@@ -167,7 +167,12 @@
     "ssoMissingTokens": "Invalid SSO callback. Missing tokens.",
     "ssoLoginSuccess": "SSO login successful",
     "ssoLoginFailed": "Failed to complete SSO login",
-    "returnToLogin": "Return to login"
+    "returnToLogin": "Return to login",
+    "invitation_invalid": "This invitation link is not valid. Ask your organization admin for a new one.",
+    "invitation_used": "This invitation link has already been used. Ask your organization admin for a new one.",
+    "invitation_revoked": "This invitation link was cancelled. Ask your organization admin for a new one.",
+    "invitation_expired": "This invitation link has expired. Ask your organization admin for a new one.",
+    "joiningOrganization": "You're joining {name}"
   },
   "resources": {
     "account": "account",
@@ -779,7 +784,32 @@
     "updateMemberRole": "Update Role",
     "updateMemberRoleTitle": "Update Member Role",
     "updateMemberRoleDesc": "Change the role for this member in this organization.",
-    "memberRoleUpdated": "Member role updated"
+    "memberRoleUpdated": "Member role updated",
+    "inviteButton": "Invite",
+    "inviteTitle": "Invite people",
+    "inviteDesc": "Create a link that lets one person join this organization. It works once and stops working after 7 days.",
+    "inviteEmail": "Email (optional)",
+    "inviteEmailHint": "If you enter an email, only that address can use the link.",
+    "inviteCreate": "Create link",
+    "inviteCreated": "Invitation link created",
+    "inviteFailed": "Could not create the invitation",
+    "inviteLinkLabel": "Invitation link",
+    "inviteCopy": "Copy",
+    "inviteCopyOnce": "Copy this link now. For safety it is not shown again.",
+    "invitationsTitle": "Invitations",
+    "invitationsEmpty": "No invitations yet",
+    "inviteAnyone": "Anyone with the link",
+    "inviteRevoke": "Revoke",
+    "inviteRevoked": "Invitation revoked",
+    "inviteRevokeFailed": "Could not revoke the invitation",
+    "inviteExpires": "expires {date}",
+    "inviteStatus_pending": "Waiting",
+    "inviteStatus_used": "Used",
+    "inviteStatus_revoked": "Revoked",
+    "inviteStatus_expired": "Expired",
+    "currentPassword": "Your current password",
+    "currentPasswordHint": "Needed to change your own email or password.",
+    "currentPasswordRequired": "Enter your current password to change your email or password"
   },
   "roles": {
     "title": "Roles & Permissions",
@@ -1159,7 +1189,8 @@
     "confirmDeleteTitle": "Remove SSO Provider",
     "confirmDeleteDescription": "Are you sure you want to remove the {provider} SSO provider? Users will no longer be able to sign in with this provider.",
     "fetchErrorTitle": "Failed to load SSO providers",
-    "fetchErrorDescription": "Something went wrong while loading SSO settings. Please try again."
+    "fetchErrorDescription": "Something went wrong while loading SSO settings. Please try again.",
+    "orgLoginLink": "Sign-in link for this organization:"
   },
   "apiKeys": {
     "title": "API Keys",

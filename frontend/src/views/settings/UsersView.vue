@@ -19,6 +19,7 @@ import { toast } from 'vue-sonner'
 import { clinicLinksService, type ClinicLink } from '@/services/api'
 import { Plus, Pencil, Trash2, UserMinus, User as UserIcon, Shield, ShieldCheck, UserCog, Users, Link, UserPlus, Loader2, AlertTriangle } from 'lucide-vue-next'
 import { useCrudState } from '@/composables/useCrudState'
+import InviteDialog from './InviteDialog.vue'
 import { getErrorMessage } from '@/lib/api-utils'
 import { formatDate } from '@/lib/utils'
 import { ROLE_BADGE_VARIANTS } from '@/lib/constants'
@@ -198,24 +199,16 @@ async function submitAddExisting() {
   }
 }
 
-async function copyInviteLink() {
-  const orgId = organizationsStore.selectedOrgId || authStore.organizationId
-  const basePath = ((window as any).__BASE_PATH__ ?? '').replace(/\/$/, '')
-  const url = `${window.location.origin}${basePath}/register?org=${orgId}`
-  try {
-    await navigator.clipboard.writeText(url)
-    toast.success(t('users.inviteLinkCopied'))
-  } catch {
-    toast.error(t('common.clipboardFailed'))
-  }
-}
+// Invitation links: single use, expire, can be revoked.
+const isInviteOpen = ref(false)
+const canInvite = computed(() => authStore.hasPermission('users', 'write'))
 </script>
 
 <template>
   <div class="flex flex-col h-full bg-[#0a0a0b] light:bg-gray-50">
     <PageHeader :title="$t('users.title')" :icon="Users" icon-gradient="bg-gradient-to-br from-blue-500 to-indigo-600 shadow-blue-500/20" back-link="/settings" :breadcrumbs="breadcrumbs">
       <template #actions>
-        <Button variant="outline" size="sm" @click="copyInviteLink"><Link class="h-4 w-4 mr-2" />{{ $t('users.copyInviteLink') }}</Button>
+        <Button v-if="canInvite" variant="outline" size="sm" data-test="open-invite" @click="isInviteOpen = true"><Link class="h-4 w-4 mr-2" />{{ $t('users.inviteButton') }}</Button>
         <Button v-if="organizationsStore.isMultiOrg && authStore.hasPermission('organizations', 'assign')" variant="outline" size="sm" @click="openAddExistingDialog"><UserPlus class="h-4 w-4 mr-2" />{{ $t('users.addExistingUser') }}</Button>
         <Button variant="outline" size="sm" @click="openCreateDialog"><Plus class="h-4 w-4 mr-2" />{{ $t('users.addUser') }}</Button>
       </template>
@@ -358,6 +351,8 @@ async function copyInviteLink() {
     </CrudFormDialog>
 
     <DeleteConfirmDialog v-model:open="deleteDialogOpen" :title="userToDelete?.is_member ? $t('users.removeMember') : $t('users.deleteUser')" :description="userToDelete?.is_member ? $t('users.removeMemberWarning') : undefined" :item-name="userToDelete?.full_name" :is-submitting="isDeleting" @confirm="confirmDelete" />
+
+    <InviteDialog v-model:open="isInviteOpen" />
 
     <!-- Add Existing User Dialog -->
     <Dialog v-model:open="isAddExistingOpen">

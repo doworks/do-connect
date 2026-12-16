@@ -167,7 +167,12 @@
     "ssoMissingTokens": "استجابة غير صالحة. الرموز مفقودة.",
     "ssoLoginSuccess": "تم تسجيل الدخول بنجاح",
     "ssoLoginFailed": "فشل إكمال تسجيل الدخول الموحد",
-    "returnToLogin": "العودة إلى تسجيل الدخول"
+    "returnToLogin": "العودة إلى تسجيل الدخول",
+    "invitation_invalid": "رابط الدعوة هذا غير صالح. اطلب رابطًا جديدًا من مسؤول مؤسستك.",
+    "invitation_used": "تم استخدام رابط الدعوة هذا من قبل. اطلب رابطًا جديدًا من مسؤول مؤسستك.",
+    "invitation_revoked": "تم إلغاء رابط الدعوة هذا. اطلب رابطًا جديدًا من مسؤول مؤسستك.",
+    "invitation_expired": "انتهت صلاحية رابط الدعوة هذا. اطلب رابطًا جديدًا من مسؤول مؤسستك.",
+    "joiningOrganization": "ستنضم إلى {name}"
   },
   "resources": {
     "account": "حساب",
@@ -871,7 +876,8 @@
     "confirmDeleteTitle": "إزالة مزود SSO",
     "confirmDeleteDescription": "هل أنت متأكد أنك تريد إزالة مزود SSO {provider}؟ لن يتمكن المستخدمون من تسجيل الدخول باستخدام هذا المزود بعد الآن.",
     "fetchErrorTitle": "فشل تحميل مزودي SSO",
-    "fetchErrorDescription": "حدث خطأ ما أثناء تحميل إعدادات SSO. يرجى المحاولة مرة أخرى."
+    "fetchErrorDescription": "حدث خطأ ما أثناء تحميل إعدادات SSO. يرجى المحاولة مرة أخرى.",
+    "orgLoginLink": "رابط تسجيل الدخول لهذه المؤسسة:"
   },
   "apiKeys": {
     "title": "مفاتيح API",
@@ -2540,7 +2546,32 @@
     "memberRemoved": "تم إزالة العضو بنجاح",
     "copyInviteLink": "نسخ رابط الدعوة",
     "inviteLinkCopied": "تم نسخ رابط الدعوة",
-    "keepExisting": "الاحتفاظ بالحالي"
+    "keepExisting": "الاحتفاظ بالحالي",
+    "inviteButton": "دعوة",
+    "inviteTitle": "دعوة أشخاص",
+    "inviteDesc": "أنشئ رابطًا يتيح لشخص واحد الانضمام إلى هذه المؤسسة. يعمل مرة واحدة ويتوقف بعد 7 أيام.",
+    "inviteEmail": "البريد الإلكتروني (اختياري)",
+    "inviteEmailHint": "إذا أدخلت بريدًا إلكترونيًا، فلن يستخدم الرابط إلا هذا العنوان.",
+    "inviteCreate": "إنشاء رابط",
+    "inviteCreated": "تم إنشاء رابط الدعوة",
+    "inviteFailed": "تعذر إنشاء الدعوة",
+    "inviteLinkLabel": "رابط الدعوة",
+    "inviteCopy": "نسخ",
+    "inviteCopyOnce": "انسخ هذا الرابط الآن. لن يظهر مرة أخرى حفاظًا على الأمان.",
+    "invitationsTitle": "الدعوات",
+    "invitationsEmpty": "لا توجد دعوات بعد",
+    "inviteAnyone": "أي شخص لديه الرابط",
+    "inviteRevoke": "إلغاء",
+    "inviteRevoked": "تم إلغاء الدعوة",
+    "inviteRevokeFailed": "تعذر إلغاء الدعوة",
+    "inviteExpires": "تنتهي {date}",
+    "inviteStatus_pending": "بانتظار الاستخدام",
+    "inviteStatus_used": "مستخدمة",
+    "inviteStatus_revoked": "ملغاة",
+    "inviteStatus_expired": "منتهية",
+    "currentPassword": "كلمة المرور الحالية",
+    "currentPasswordHint": "مطلوبة لتغيير بريدك الإلكتروني أو كلمة المرور الخاصة بك.",
+    "currentPasswordRequired": "أدخل كلمة المرور الحالية لتغيير بريدك الإلكتروني أو كلمة المرور"
   },
   "flows": {
     "title": "تدفقات واتساب",
