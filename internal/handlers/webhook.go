@@ -173,37 +173,11 @@ func (a *App) WebhookHandler(r *fastglue.Request) error {
 	// Verify webhook signature before processing any fields. Every change is
 	// checked against its own account's App Secret (template status updates
 	// carry no phone number, so their WABA's accounts are used), so nobody can
-	// post fake patient messages or statuses. A number without an App Secret
-	// can't be verified, which the account page warns about. A refused event is
-	// kept, so an admin can see it and accept it if it's real.
-	for _, entry := range payload.Entry {
-		for _, change := range entry.Changes {
-			phoneNumberID := change.Value.Metadata.PhoneNumberID
-			accounts := a.webhookSigningAccounts(entry.ID, phoneNumberID)
-			if len(accounts) == 0 {
-				continue
-			}
-			verified := false
-			for _, account := range accounts {
-				if verifyWebhookSignature(body, signature, []byte(account.AppSecret)) {
-					verified = true
-					break
-				}
-			}
-			if !verified {
-				reason := refusedWrongSignature
-				if len(signature) == 0 {
-					reason = refusedMissingSignature
-				}
-				a.Log.Warn("Invalid or missing webhook signature", "phone_id", phoneNumberID, "waba_id", entry.ID, "reason", reason)
-				refusedFor := phoneNumberID
-				if refusedFor == "" {
-					refusedFor = accounts[0].PhoneID
-				}
-				a.saveRefusedWebhook(accounts[0], refusedFor, reason, body, &payload)
-				return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Invalid signature", nil, "")
-			}
-		}
+	// post fake patient messages or statuses. On a shared server only the
+	// server's own Meta App Secret counts. A refused event is kept, so an admin
+	// can see it and accept it if it's real.
+	if !a.checkWebhookSignature(body, signature, &payload) {
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Invalid signature", nil, "")
 	}
 
 	if err := a.processWebhookPayload(&payload, false); err != nil {
@@ -272,7 +246,7 @@ func (a *App) processWebhookPayload(payload *WebhookPayload, replay bool) error 
 						"call_id", status.ID,
 						"status", status.Status,
 					)
-					a.processCallStatusWebhook(status)
+					a.processCallStatusWebhook(phoneNumberID, status)
 				}
 				continue
 			}
@@ -392,7 +366,11 @@ func (a *App) processIncomingMessage(phoneNumberID string, msg IncomingTextMessa
 	}
 	if msg.ID != "" {
 		var existingMsg models.Message
-		if err := a.DB.Where("whats_app_message_id = ?", msg.ID).First(&existingMsg).Error; err == nil {
+		dup := a.DB.Where("whats_app_message_id = ?", msg.ID)
+		if account, err := a.getWhatsAppAccountCached(phoneNumberID); err == nil {
+			dup = dup.Where("organization_id = ?", account.OrganizationID)
+		}
+		if err := dup.First(&existingMsg).Error; err == nil {
 			a.Log.Debug("Duplicate message detected, skipping", "message_id", msg.ID)
 			return
 		}
@@ -414,8 +392,15 @@ func (a *App) processStatusUpdate(phoneNumberID string, status WebhookStatus) {
 
 	a.Log.Info("Processing status update", "message_id", messageID, "status", statusValue, "phone_number_id", phoneNumberID)
 
+	// Only this number's organisation's messages
+	account, err := a.getWhatsAppAccountCached(phoneNumberID)
+	if err != nil {
+		a.Log.Debug("No account for status update", "phone_number_id", phoneNumberID)
+		return
+	}
+
 	// Update messages table - this also handles campaign stats via incrementCampaignStat
-	a.updateMessageStatus(messageID, statusValue, status.Errors)
+	a.updateMessageStatus(account.OrganizationID, messageID, statusValue, status.Errors)
 }
 
 // statusPriority returns the priority of a status (higher = more progressed)
@@ -437,10 +422,10 @@ func statusPriority(status models.MessageStatus) int {
 }
 
 // updateMessageStatus updates the status of a regular message in the messages table
-func (a *App) updateMessageStatus(whatsappMsgID, statusValue string, errors []WebhookStatusError) {
+func (a *App) updateMessageStatus(orgID uuid.UUID, whatsappMsgID, statusValue string, errors []WebhookStatusError) {
 	// Find the message by WhatsApp message ID
 	var message models.Message
-	result := a.DB.Where("whats_app_message_id = ?", whatsappMsgID).First(&message)
+	result := a.DB.Where("whats_app_message_id = ? AND organization_id = ?", whatsappMsgID, orgID).First(&message)
 	if result.Error != nil {
 		a.Log.Debug("No message found for status update", "whats_app_message_id", whatsappMsgID)
 		return
@@ -532,7 +517,7 @@ func (a *App) updateMessageStatus(whatsappMsgID, statusValue string, errors []We
 				}
 			}
 			a.DB.Model(&models.BulkMessageRecipient{}).
-				Where("whats_app_message_id = ?", whatsappMsgID).
+				Where("whats_app_message_id = ? AND campaign_id = ?", whatsappMsgID, campaignID).
 				Updates(recipientUpdates)
 		}
 	}
@@ -580,7 +565,7 @@ func (a *App) processTemplateStatusUpdate(wabaID, event, templateName, templateL
 	for _, account := range accounts {
 		// Find and update the template
 		result := a.DB.Model(&models.Template{}).
-			Where("whats_app_account = ? AND name = ? AND language = ?", account.Name, templateName, templateLanguage).
+			Where("organization_id = ? AND whats_app_account = ? AND name = ? AND language = ?", account.OrganizationID, account.Name, templateName, templateLanguage).
 			Update("status", status)
 
 		if result.Error != nil {
@@ -605,14 +590,99 @@ func (a *App) processTemplateStatusUpdate(wabaID, event, templateName, templateL
 	}
 }
 
-// webhookSigningAccounts returns the accounts whose App Secret a webhook change
-// must be signed with. A change with a phone number ID belongs to that account;
+// checkWebhookSignature reports whether a webhook may be processed. A refused
+// webhook is kept for the admins of the account it was for.
+//
+// On a shared server ([cloud] shared) every webhook must be signed with the
+// server's [whatsapp] app_secret: companies there can't choose the secret, or one
+// could sign events for another's number. Otherwise each change is checked with
+// its account's App Secret, or the server's when the account has none; a change
+// for which neither is set can't be checked and is let through as before.
+func (a *App) checkWebhookSignature(body, signature []byte, payload *WebhookPayload) bool {
+	platformSecret := a.Config.WhatsApp.AppSecret
+	shared := a.Config.Cloud.Shared
+
+	if shared && (platformSecret == "" || !verifyWebhookSignature(body, signature, []byte(platformSecret))) {
+		if platformSecret == "" {
+			a.Log.Error("Shared server has no [whatsapp] app_secret; every webhook is refused")
+		}
+		reason := refusedWrongSignature
+		if len(signature) == 0 {
+			reason = refusedMissingSignature
+		}
+		// Kept for the first account it names, so its admins see the warning.
+		for _, entry := range payload.Entry {
+			for _, change := range entry.Changes {
+				phoneNumberID := change.Value.Metadata.PhoneNumberID
+				accounts := a.webhookAccounts(entry.ID, phoneNumberID)
+				if len(accounts) == 0 {
+					continue
+				}
+				a.Log.Warn("Invalid or missing webhook signature", "phone_id", phoneNumberID, "waba_id", entry.ID, "reason", reason)
+				refusedFor := phoneNumberID
+				if refusedFor == "" {
+					refusedFor = accounts[0].PhoneID
+				}
+				a.saveRefusedWebhook(accounts[0], refusedFor, reason, body, payload)
+				return false
+			}
+		}
+		a.Log.Warn("Invalid or missing webhook signature for an unknown number", "reason", reason)
+		return false
+	}
+	if shared {
+		return true
+	}
+
+	for _, entry := range payload.Entry {
+		for _, change := range entry.Changes {
+			phoneNumberID := change.Value.Metadata.PhoneNumberID
+			accounts := a.webhookAccounts(entry.ID, phoneNumberID)
+			// On a one-company server an account is checked with its own secret
+			// only, as before: the server's secret may belong to another Meta app,
+			// and using it here would refuse that account's real messages.
+			var secrets []string
+			for _, account := range accounts {
+				if account.AppSecret != "" {
+					secrets = append(secrets, account.AppSecret)
+				}
+			}
+			if len(secrets) == 0 {
+				continue
+			}
+			verified := false
+			for _, secret := range secrets {
+				if verifyWebhookSignature(body, signature, []byte(secret)) {
+					verified = true
+					break
+				}
+			}
+			if !verified {
+				reason := refusedWrongSignature
+				if len(signature) == 0 {
+					reason = refusedMissingSignature
+				}
+				a.Log.Warn("Invalid or missing webhook signature", "phone_id", phoneNumberID, "waba_id", entry.ID, "reason", reason)
+				refusedFor := phoneNumberID
+				if refusedFor == "" {
+					refusedFor = accounts[0].PhoneID
+				}
+				a.saveRefusedWebhook(accounts[0], refusedFor, reason, body, payload)
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// webhookAccounts returns the accounts a webhook change belongs to, with their
+// secrets decrypted. A change with a phone number ID belongs to that account;
 // others, such as template status updates, belong to the accounts of the WABA in
-// the entry. Empty means no secret is set and the change can't be verified.
-func (a *App) webhookSigningAccounts(wabaID, phoneNumberID string) []*models.WhatsAppAccount {
+// the entry.
+func (a *App) webhookAccounts(wabaID, phoneNumberID string) []*models.WhatsAppAccount {
 	if phoneNumberID != "" {
 		account, err := a.getWhatsAppAccountCached(phoneNumberID)
-		if err != nil || account.AppSecret == "" {
+		if err != nil {
 			return nil
 		}
 		return []*models.WhatsAppAccount{account}
@@ -621,15 +691,13 @@ func (a *App) webhookSigningAccounts(wabaID, phoneNumberID string) []*models.Wha
 		return nil
 	}
 	var accounts []models.WhatsAppAccount
-	if err := a.DB.Where("business_id = ? AND app_secret <> ''", wabaID).Find(&accounts).Error; err != nil {
+	if err := a.DB.Where("business_id = ?", wabaID).Order("created_at ASC").Find(&accounts).Error; err != nil {
 		return nil
 	}
 	out := make([]*models.WhatsAppAccount, 0, len(accounts))
 	for i := range accounts {
 		a.decryptAccountSecrets(&accounts[i])
-		if accounts[i].AppSecret != "" {
-			out = append(out, &accounts[i])
-		}
+		out = append(out, &accounts[i])
 	}
 	return out
 }
@@ -659,8 +727,8 @@ func verifyWebhookSignature(body, signature, appSecret []byte) bool {
 // based on the user_preferences webhook from Meta.
 func (a *App) processMarketingPreference(phoneNumberID, userPhone, bsuid, value string) {
 	// Find the WhatsApp account by phone_number_id
-	var account models.WhatsAppAccount
-	if err := a.DB.Where("phone_id = ?", phoneNumberID).First(&account).Error; err != nil {
+	account, err := a.getWhatsAppAccountCached(phoneNumberID)
+	if err != nil {
 		a.Log.Error("Failed to find account for marketing preference", "error", err, "phone_id", phoneNumberID)
 		return
 	}
@@ -714,7 +782,7 @@ func (a *App) processMessageEcho(phoneNumberID string, msg IncomingTextMessage) 
 	// Check for duplicate message - Meta sometimes sends the same message multiple times
 	if msg.ID != "" {
 		var existingMsg models.Message
-		if err := a.DB.Where("whats_app_message_id = ?", msg.ID).First(&existingMsg).Error; err == nil {
+		if err := a.DB.Where("whats_app_message_id = ? AND organization_id = ?", msg.ID, account.OrganizationID).First(&existingMsg).Error; err == nil {
 			a.Log.Debug("Duplicate echo message detected, skipping", "message_id", msg.ID)
 			return
 		}
@@ -763,7 +831,7 @@ func (a *App) processMessageEcho(phoneNumberID string, msg IncomingTextMessage) 
 	// Reply context
 	if msg.Context != nil && msg.Context.ID != "" {
 		var replyToMsg models.Message
-		if err := a.DB.Where("whats_app_message_id = ?", msg.Context.ID).First(&replyToMsg).Error; err == nil {
+		if err := a.DB.Where("whats_app_message_id = ? AND organization_id = ?", msg.Context.ID, account.OrganizationID).First(&replyToMsg).Error; err == nil {
 			message.IsReply = true
 			message.ReplyToMessageID = &replyToMsg.ID
 		}

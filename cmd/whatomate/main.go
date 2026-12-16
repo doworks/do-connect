@@ -166,6 +166,12 @@ func runServer(args []string) {
 		if err := handlers.BackfillChatbotFlowGraph(db, lo); err != nil {
 			lo.Fatal("Chatbot flow graph backfill failed", "error", err)
 		}
+		// Encrypt account secrets an older update stored in plain text.
+		if n, err := database.EncryptPlainAccountSecrets(db, cfg.App.EncryptionKey); err != nil {
+			lo.Error("Could not encrypt stored WhatsApp account secrets", "error", err)
+		} else if n > 0 {
+			lo.Info("Encrypted stored WhatsApp account secrets", "accounts", n)
+		}
 	}
 
 	// Connect to Redis
@@ -231,6 +237,7 @@ func runServer(args []string) {
 
 	// Initialize CallManager (per-org calling_enabled DB setting controls access)
 	app.CallManager = calling.NewManager(&cfg.Calling, s3Client, db, rdb, waClient, wsHub, assigner, lo)
+	app.CallManager.SetHTTPClient(httpClient)
 	app.S3Client = s3Client
 	lo.Info("Call manager initialized")
 

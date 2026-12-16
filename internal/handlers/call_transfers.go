@@ -211,7 +211,7 @@ func (a *App) HangupCallTransfer(r *fastglue.Request) error {
 
 // HoldCall puts an active call on hold and plays hold music to the caller.
 func (a *App) HoldCall(r *fastglue.Request) error {
-	_, _, err := a.requireAuth(r, models.ResourceCallTransfers, models.ActionWrite)
+	orgID, _, err := a.requireAuth(r, models.ResourceCallTransfers, models.ActionWrite)
 	if err != nil {
 		return nil
 	}
@@ -223,6 +223,10 @@ func (a *App) HoldCall(r *fastglue.Request) error {
 
 	if a.CallManager == nil {
 		return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "Calling is not enabled", nil, "")
+	}
+
+	if _, err := findByIDAndOrg[models.CallLog](a.DB, r, callLogID, orgID, "Call"); err != nil {
+		return nil
 	}
 
 	if err := a.CallManager.HoldCall(callLogID); err != nil {
@@ -234,7 +238,7 @@ func (a *App) HoldCall(r *fastglue.Request) error {
 
 // ResumeCall takes an active call off hold and restores the audio bridge.
 func (a *App) ResumeCall(r *fastglue.Request) error {
-	_, _, err := a.requireAuth(r, models.ResourceCallTransfers, models.ActionWrite)
+	orgID, _, err := a.requireAuth(r, models.ResourceCallTransfers, models.ActionWrite)
 	if err != nil {
 		return nil
 	}
@@ -246,6 +250,10 @@ func (a *App) ResumeCall(r *fastglue.Request) error {
 
 	if a.CallManager == nil {
 		return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "Calling is not enabled", nil, "")
+	}
+
+	if _, err := findByIDAndOrg[models.CallLog](a.DB, r, callLogID, orgID, "Call"); err != nil {
+		return nil
 	}
 
 	if err := a.CallManager.ResumeCall(callLogID); err != nil {
@@ -286,6 +294,11 @@ func (a *App) InitiateAgentTransfer(r *fastglue.Request) error {
 	teamID, err := uuid.Parse(req.TeamID)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid team_id", nil, "")
+	}
+
+	// Only this organisation's calls
+	if _, err := findByIDAndOrg[models.CallLog](a.DB, r, callLogID, orgID, "Call"); err != nil {
+		return nil
 	}
 
 	// Verify team belongs to this org

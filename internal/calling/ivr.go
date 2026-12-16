@@ -228,6 +228,21 @@ func (m *Manager) executeNodeLoop(session *CallSession, waAccount *whatsapp.Acco
 	m.saveIVRPath(session, ctx.Path)
 }
 
+// ivrAudioPath returns the path of an IVR node's audio file inside AudioDir, or
+// "" when there is nothing to play. The file must be a bare file name, and an
+// organisation upload (org_<id>_...) is played only for its own organisation.
+func (m *Manager) ivrAudioPath(orgID uuid.UUID, audioFile string) string {
+	if audioFile == "" || m.config.AudioDir == "" {
+		return ""
+	}
+	if audioFile == "." || audioFile == ".." || strings.ContainsAny(audioFile, "/\\") ||
+		(strings.HasPrefix(audioFile, "org_") && (orgID == uuid.Nil || !strings.HasPrefix(audioFile, "org_"+orgID.String()+"_"))) {
+		m.log.Warn("Ignoring IVR audio file that isn't the organisation's", "org_id", orgID, "file", audioFile)
+		return ""
+	}
+	return filepath.Join(m.config.AudioDir, audioFile)
+}
+
 // --- Node Executors ---
 
 // executeGreeting plays audio or TTS, returns "default".
@@ -235,8 +250,7 @@ func (m *Manager) executeGreeting(session *CallSession, node *IVRNode, player *A
 	audioFile, _ := node.Config["audio_file"].(string)
 	interruptible, _ := node.Config["interruptible"].(bool)
 
-	if audioFile != "" && m.config.AudioDir != "" {
-		fullPath := filepath.Join(m.config.AudioDir, audioFile)
+	if fullPath := m.ivrAudioPath(session.OrganizationID, audioFile); fullPath != "" {
 		m.drainDTMF(session)
 
 		if interruptible {
@@ -272,10 +286,7 @@ func (m *Manager) executeMenu(session *CallSession, node *IVRNode, ctx *IVRConte
 		}
 	}
 
-	var fullPath string
-	if audioFile != "" && m.config.AudioDir != "" {
-		fullPath = filepath.Join(m.config.AudioDir, audioFile)
-	}
+	fullPath := m.ivrAudioPath(session.OrganizationID, audioFile)
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		m.drainDTMF(session)
@@ -346,8 +357,7 @@ func (m *Manager) executeGather(session *CallSession, node *IVRNode, ctx *IVRCon
 	m.drainDTMF(session)
 
 	// Play prompt (non-interruptible for gather — we need all digits)
-	if audioFile != "" && m.config.AudioDir != "" {
-		fullPath := filepath.Join(m.config.AudioDir, audioFile)
+	if fullPath := m.ivrAudioPath(session.OrganizationID, audioFile); fullPath != "" {
 		if _, err := player.PlayFile(fullPath); err != nil {
 			m.log.Error("Failed to play gather audio", "error", err, "call_id", session.ID)
 		}
@@ -416,7 +426,7 @@ func (m *Manager) executeHTTPCallback(session *CallSession, node *IVRNode, ctx *
 	url = interpolateTemplate(url, ctx.Variables)
 	body := interpolateTemplate(bodyTemplate, ctx.Variables)
 
-	result, err := executeHTTPCallback(url, method, headers, body, time.Duration(timeoutSecs)*time.Second)
+	result, err := m.sendHTTPCallback(url, method, headers, body, time.Duration(timeoutSecs)*time.Second)
 	if err != nil {
 		m.log.Error("HTTP callback failed", "error", err, "call_id", session.ID, "url", url)
 		return "http:non2xx"
@@ -507,7 +517,7 @@ func (m *Manager) executeGotoFlow(session *CallSession, node *IVRNode, ctx *IVRC
 		return
 	}
 
-	targetFlowPtr := m.getIVRFlowCached(targetFlowID)
+	targetFlowPtr := m.getIVRFlowCached(session.OrganizationID, targetFlowID)
 	if targetFlowPtr == nil {
 		m.log.Error("Failed to load goto_flow target", "call_id", session.ID, "flow_id", flowID)
 		m.saveIVRPath(session, ctx.Path)
@@ -582,8 +592,7 @@ func (m *Manager) executeTiming(session *CallSession, node *IVRNode) string {
 // executeHangup plays optional goodbye audio and terminates the call. Terminal.
 func (m *Manager) executeHangup(session *CallSession, node *IVRNode, ctx *IVRContext, waAccount *whatsapp.Account, player *AudioPlayer) {
 	audioFile, _ := node.Config["audio_file"].(string)
-	if audioFile != "" && m.config.AudioDir != "" {
-		fullPath := filepath.Join(m.config.AudioDir, audioFile)
+	if fullPath := m.ivrAudioPath(session.OrganizationID, audioFile); fullPath != "" {
 		if _, err := player.PlayFile(fullPath); err != nil {
 			m.log.Error("Failed to play hangup audio", "error", err, "call_id", session.ID)
 		}

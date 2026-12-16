@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/crypto"
 	"github.com/shridarpatil/whatomate/internal/handlers"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/test/testutil"
@@ -141,14 +142,17 @@ func TestApp_ListAccounts_OrgIsolation(t *testing.T) {
 func TestApp_CreateAccount_Success(t *testing.T) {
 	t.Parallel()
 
-	app := newTestApp(t)
+	meta := newFakeMetaOwner(t)
+	app := newTestApp(t, withWhatsApp(meta.client()))
 	org := testutil.CreateTestOrganization(t, app.DB)
 	user := createAdminUser(t, app, org.ID)
+	phoneID, businessID := newMetaID(), newMetaID()
+	meta.own(businessID, phoneID)
 
 	req := testutil.NewJSONRequest(t, map[string]any{
 		"name":         "My WhatsApp Account",
-		"phone_id":     "123456789",
-		"business_id":  "987654321",
+		"phone_id":     phoneID,
+		"business_id":  businessID,
 		"access_token": "test-access-token",
 	})
 	testutil.SetAuthContext(req, org.ID, user.ID)
@@ -163,8 +167,8 @@ func TestApp_CreateAccount_Success(t *testing.T) {
 	err = json.Unmarshal(testutil.GetResponseBody(req), &resp)
 	require.NoError(t, err)
 	assert.Equal(t, "My WhatsApp Account", resp.Data.Name)
-	assert.Equal(t, "123456789", resp.Data.PhoneID)
-	assert.Equal(t, "987654321", resp.Data.BusinessID)
+	assert.Equal(t, phoneID, resp.Data.PhoneID)
+	assert.Equal(t, businessID, resp.Data.BusinessID)
 	assert.Equal(t, "active", resp.Data.Status)
 	assert.Equal(t, "v21.0", resp.Data.APIVersion) // default version
 	assert.True(t, resp.Data.HasAccessToken)
@@ -175,14 +179,17 @@ func TestApp_CreateAccount_Success(t *testing.T) {
 func TestApp_CreateAccount_WithOptionalFields(t *testing.T) {
 	t.Parallel()
 
-	app := newTestApp(t)
+	meta := newFakeMetaOwner(t)
+	app := newTestApp(t, withWhatsApp(meta.client()))
 	org := testutil.CreateTestOrganization(t, app.DB)
 	user := createAdminUser(t, app, org.ID)
+	phoneID, businessID := newMetaID(), newMetaID()
+	meta.own(businessID, phoneID)
 
 	req := testutil.NewJSONRequest(t, map[string]any{
 		"name":                 "Full Account",
-		"phone_id":             "111222333",
-		"business_id":          "444555666",
+		"phone_id":             phoneID,
+		"business_id":          businessID,
 		"access_token":         "my-token",
 		"app_id":               "my-app-id",
 		"app_secret":           "my-app-secret",
@@ -386,15 +393,18 @@ func TestApp_GetAccount_CrossOrgIsolation(t *testing.T) {
 func TestApp_UpdateAccount_Success(t *testing.T) {
 	t.Parallel()
 
-	app := newTestApp(t)
+	meta := newFakeMetaOwner(t)
+	app := newTestApp(t, withWhatsApp(meta.client()))
 	org := testutil.CreateTestOrganization(t, app.DB)
 	user := createAdminUser(t, app, org.ID)
 	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	newPhoneID, newBusinessID := newMetaID(), newMetaID()
+	meta.own(newBusinessID, newPhoneID)
 
 	req := testutil.NewJSONRequest(t, map[string]any{
 		"name":              "Updated Account Name",
-		"phone_id":          "new-phone-id",
-		"business_id":       "new-business-id",
+		"phone_id":          newPhoneID,
+		"business_id":       newBusinessID,
 		"access_token":      "new-access-token",
 		"api_version":       "v20.0",
 		"auto_read_receipt": true,
@@ -413,8 +423,8 @@ func TestApp_UpdateAccount_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, account.ID, resp.Data.ID)
 	assert.Equal(t, "Updated Account Name", resp.Data.Name)
-	assert.Equal(t, "new-phone-id", resp.Data.PhoneID)
-	assert.Equal(t, "new-business-id", resp.Data.BusinessID)
+	assert.Equal(t, newPhoneID, resp.Data.PhoneID)
+	assert.Equal(t, newBusinessID, resp.Data.BusinessID)
 	assert.Equal(t, "v20.0", resp.Data.APIVersion)
 	assert.True(t, resp.Data.AutoReadReceipt)
 	assert.True(t, resp.Data.HasAccessToken)
@@ -423,7 +433,7 @@ func TestApp_UpdateAccount_Success(t *testing.T) {
 	var updated models.WhatsAppAccount
 	require.NoError(t, app.DB.Where("id = ?", account.ID).First(&updated).Error)
 	assert.Equal(t, "Updated Account Name", updated.Name)
-	assert.Equal(t, "new-phone-id", updated.PhoneID)
+	assert.Equal(t, newPhoneID, updated.PhoneID)
 	updated.DecryptSecrets(app.Config.App.EncryptionKey)
 	assert.Equal(t, "new-access-token", updated.AccessToken)
 }
@@ -586,4 +596,37 @@ func TestApp_DeleteAccount_CrossOrgIsolation(t *testing.T) {
 	var count int64
 	app.DB.Model(&models.WhatsAppAccount{}).Where("id = ?", account.ID).Count(&count)
 	assert.Equal(t, int64(1), count)
+}
+
+// Updating an account keeps its token and app secret encrypted in the
+// database, including when the request doesn't change them.
+func TestApp_UpdateAccount_SecretsStayEncrypted(t *testing.T) {
+	t.Parallel()
+
+	meta := newFakeMetaOwner(t)
+	app := newTestApp(t, withWhatsApp(meta.client()))
+	app.Config.App.EncryptionKey = "this-is-a-32-character-test-key-XX"
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	encToken, err := crypto.Encrypt("kept-token", app.Config.App.EncryptionKey)
+	require.NoError(t, err)
+	encSecret, err := crypto.Encrypt("kept-secret", app.Config.App.EncryptionKey)
+	require.NoError(t, err)
+	require.NoError(t, app.DB.Model(&models.WhatsAppAccount{}).Where("id = ?", account.ID).
+		Updates(map[string]any{"access_token": encToken, "app_secret": encSecret}).Error)
+
+	req := testutil.NewJSONRequest(t, map[string]any{"name": "Renamed " + account.Name})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	testutil.SetPathParam(req, "id", account.ID.String())
+	require.NoError(t, app.UpdateAccount(req))
+	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+
+	var stored models.WhatsAppAccount
+	require.NoError(t, app.DB.Where("id = ?", account.ID).First(&stored).Error)
+	assert.True(t, crypto.IsEncrypted(stored.AccessToken), "access token stored in plain text")
+	assert.True(t, crypto.IsEncrypted(stored.AppSecret), "app secret stored in plain text")
+	stored.DecryptSecrets(app.Config.App.EncryptionKey)
+	assert.Equal(t, "kept-token", stored.AccessToken)
+	assert.Equal(t, "kept-secret", stored.AppSecret)
 }

@@ -179,6 +179,12 @@ func RunMigrationWithProgress(db *gorm.DB, adminCfg *config.DefaultAdminConfig) 
 		currentStep++
 	}
 
+	// One WhatsApp account per phone number on the server, names unique per organisation.
+	// Never fails: duplicates already on the server are reported and left working.
+	for _, warning := range EnsureWhatsAppAccountIndexes(silentDB) {
+		fmt.Printf("\n  \033[33m! %s\033[0m\n", warning)
+	}
+
 	// Seed permissions (always run, will skip if already seeded)
 	printProgress(currentStep, totalSteps)
 	if err := SeedPermissionsAndRoles(silentDB); err != nil {
@@ -307,6 +313,66 @@ func getIndexes() []string {
 		`CREATE INDEX IF NOT EXISTS idx_ivr_flows_org_active ON ivr_flows(organization_id, whatsapp_account, is_active)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_ivr_flows_org_call_start ON ivr_flows(organization_id, whatsapp_account) WHERE is_call_start = true AND is_active = true AND deleted_at IS NULL`,
 	}
+}
+
+// EnsureWhatsAppAccountIndexes makes a phone number ID belong to one WhatsApp
+// account on the whole server, deleted accounts included, and makes account
+// names unique per organisation instead of server-wide. Deleted accounts that
+// share a number with another account give it up (their phone_id is renamed).
+// If live accounts in different organisations still share a number, the unique
+// index is not created: each one is returned as a warning, and incoming events
+// keep going to the oldest account until an admin removes the others. It never
+// returns an error, so start-up doesn't stop; problems come back as warnings.
+func EnsureWhatsAppAccountIndexes(db *gorm.DB) []string {
+	var warnings []string
+
+	// Names: unique per organisation. The composite index is created before the
+	// old name-only one is dropped, so names stay unique throughout.
+	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsapp_accounts_org_name ON whatsapp_accounts(organization_id, name)`).Error; err != nil {
+		warnings = append(warnings, fmt.Sprintf("WhatsApp account name index not created: %v", err))
+	} else if err := db.Exec(`DROP INDEX IF EXISTS idx_wa_org_name`).Error; err != nil {
+		if err2 := db.Exec(`ALTER TABLE whatsapp_accounts DROP CONSTRAINT IF EXISTS idx_wa_org_name`).Error; err2 != nil {
+			warnings = append(warnings, fmt.Sprintf("old WhatsApp account name index not dropped: %v", err))
+		}
+	}
+
+	// Deleted rows that share a number with another row give the number up. Live
+	// rows come first and, among equals, the oldest keeps the number.
+	if err := db.Exec(`UPDATE whatsapp_accounts SET phone_id = ` + models.ReleasedPhoneIDSQL + `
+		WHERE deleted_at IS NOT NULL AND id IN (
+			SELECT d.id FROM (SELECT id, row_number() OVER (PARTITION BY phone_id ORDER BY (deleted_at IS NOT NULL), created_at, id) AS rn
+			                  FROM whatsapp_accounts) d
+			WHERE d.rn > 1)`).Error; err != nil {
+		warnings = append(warnings, fmt.Sprintf("deleted WhatsApp accounts could not give up their numbers: %v", err))
+		return warnings
+	}
+
+	type duplicate struct {
+		PhoneID  string
+		Accounts string
+	}
+	var dups []duplicate
+	if err := db.Raw(`SELECT phone_id,
+			string_agg(id::text || ' (organization ' || organization_id::text || ')', ', ' ORDER BY created_at, id) AS accounts
+		FROM whatsapp_accounts WHERE deleted_at IS NULL
+		GROUP BY phone_id HAVING count(*) > 1`).Scan(&dups).Error; err != nil {
+		warnings = append(warnings, fmt.Sprintf("could not look for WhatsApp numbers used twice: %v", err))
+		return warnings
+	}
+	if len(dups) > 0 {
+		for _, d := range dups {
+			warnings = append(warnings, fmt.Sprintf(
+				"WhatsApp phone number ID %s is used by several accounts: %s. Incoming events go to the first (oldest); remove the others.",
+				d.PhoneID, d.Accounts))
+		}
+		warnings = append(warnings, "one-account-per-number index not created until the duplicates above are removed")
+		return warnings
+	}
+
+	if err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsapp_accounts_phone_id ON whatsapp_accounts(phone_id)`).Error; err != nil {
+		warnings = append(warnings, fmt.Sprintf("one-account-per-number index not created: %v", err))
+	}
+	return warnings
 }
 
 // CreateIndexes creates additional indexes not handled by GORM tags

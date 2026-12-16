@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/crypto"
@@ -16,6 +18,7 @@ import (
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
+	"gorm.io/gorm"
 )
 
 // AccountRequest represents the request body for creating/updating an account
@@ -113,6 +116,18 @@ func (a *App) CreateAccount(r *fastglue.Request) error {
 		apiVersion = a.defaultAPIVersion()
 	}
 
+	// Meta must confirm the token can see this number and that it is in this
+	// WhatsApp Business Account, or another company could take its messages.
+	if _, err := a.verifyAccountWithMeta(req.PhoneID, req.BusinessID, req.AccessToken, apiVersion); err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+	}
+	if taken, err := a.claimPhoneID(orgID, req.PhoneID, uuid.Nil); err != nil {
+		a.Log.Error("Failed to check phone number ID", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
+	} else if taken != "" {
+		return r.SendErrorEnvelope(fasthttp.StatusConflict, taken, nil, "")
+	}
+
 	account := models.WhatsAppAccount{
 		OrganizationID:         orgID,
 		Name:                   req.Name,
@@ -150,6 +165,9 @@ func (a *App) CreateAccount(r *fastglue.Request) error {
 	}
 
 	if err := a.DB.Create(&account).Error; err != nil {
+		if isUniqueViolation(err) {
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "This number or account name is already in use", nil, "")
+		}
 		a.Log.Error("Failed to create account", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
@@ -204,6 +222,34 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	var req AccountRequest
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
+	}
+
+	// A new number, WABA or token is checked with Meta like a new account.
+	newPhoneID, newBusinessID, newToken, newAPIVersion := account.PhoneID, account.BusinessID, account.AccessToken, account.APIVersion
+	if req.PhoneID != "" {
+		newPhoneID = req.PhoneID
+	}
+	if req.BusinessID != "" {
+		newBusinessID = req.BusinessID
+	}
+	if req.AccessToken != "" {
+		newToken = req.AccessToken
+	}
+	if req.APIVersion != "" {
+		newAPIVersion = req.APIVersion
+	}
+	if newPhoneID != account.PhoneID || newBusinessID != account.BusinessID || newToken != account.AccessToken {
+		if _, err := a.verifyAccountWithMeta(newPhoneID, newBusinessID, newToken, newAPIVersion); err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+		}
+	}
+	if newPhoneID != account.PhoneID {
+		if taken, err := a.claimPhoneID(orgID, newPhoneID, account.ID); err != nil {
+			a.Log.Error("Failed to check phone number ID", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update account", nil, "")
+		} else if taken != "" {
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, taken, nil, "")
+		}
 	}
 
 	// Update fields if provided
@@ -263,13 +309,25 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	account.IsDefaultOutgoing = req.IsDefaultOutgoing
 	account.UpdatedByID = &userID
 
+	// The account was loaded with its secrets decrypted; store them encrypted.
+	if err := a.encryptAccountSecrets(account); err != nil {
+		a.Log.Error("Failed to encrypt account secrets", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update account", nil, "")
+	}
+
 	if err := a.DB.Save(account).Error; err != nil {
+		if isUniqueViolation(err) {
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "This number or account name is already in use", nil, "")
+		}
 		a.Log.Error("Failed to update account", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update account", nil, "")
 	}
 
-	// Invalidate cache
+	// Invalidate cache (the old number too, so it stops routing here)
 	a.InvalidateWhatsAppAccountCache(account.PhoneID)
+	if oldAccount.PhoneID != account.PhoneID {
+		a.InvalidateWhatsAppAccountCache(oldAccount.PhoneID)
+	}
 
 	a.DB.Preload("CreatedBy").Preload("UpdatedBy").First(account, "id = ?", account.ID)
 
@@ -325,9 +383,9 @@ func (a *App) DeleteAccount(r *fastglue.Request) error {
 // TestAccountConnection tests the WhatsApp API connection
 // This validates both PhoneID and BusinessID to ensure all credentials are correct
 func (a *App) TestAccountConnection(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceAccounts, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "account")
@@ -502,9 +560,9 @@ func (a *App) validateAccountCredentials(phoneID, businessID, accessToken, apiVe
 // SubscribeApp subscribes the app to webhooks for the WhatsApp Business Account.
 // This is required after phone number registration to receive incoming messages from Meta.
 func (a *App) SubscribeApp(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceAccounts, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "account")
@@ -619,7 +677,11 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 	// 3. We can now create/update the account
 	account, phoneInfo, existingAccount, oldAccount, err := a.createOrUpdateAccount(ctx, orgID, phoneID, wabaID, name, req.WebhookVerifyToken, accessToken, appSecret)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, err.Error(), nil, "")
+		var conflict *accountConflictError
+		if errors.As(err, &conflict) {
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, conflict.msg, nil, "")
+		}
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
 	// 4. Attempt Auto-Registration
@@ -642,6 +704,9 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 	}
 
 	if err := a.DB.Save(account).Error; err != nil {
+		if isUniqueViolation(err) {
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "This number or account name is already in use", nil, "")
+		}
 		a.Log.Error("Failed to save account", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to save account", nil, "")
 	}
@@ -679,13 +744,10 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 	return r.SendEnvelope(out)
 }
 
+// discoverWABAAndPhone takes the WABA and phone number from Meta's answer for the
+// token, never from the browser. IDs the browser sent are only a choice among
+// what Meta returns; anything else is refused.
 func (a *App) discoverWABAAndPhone(ctx context.Context, orgID uuid.UUID, accessToken, phoneID, wabaID, name string) (string, string, string, error) {
-	if phoneID != "" && wabaID != "" {
-		return phoneID, wabaID, name, nil
-	}
-
-	a.Log.Info("Missing PhoneID/WABAID, attempting discovery via debug_token")
-
 	// 1. Resolve Meta credentials for this org
 	appID, appSecret, _, err := a.resolveMetaAppCreds(orgID)
 	if err != nil {
@@ -699,54 +761,75 @@ func (a *App) discoverWABAAndPhone(ctx context.Context, orgID uuid.UUID, accessT
 		a.Log.Error("Failed to debug token", "error", err)
 		return "", "", "", fmt.Errorf("failed to validate token details: %w", err)
 	}
+	if !debugInfo.IsValid {
+		return "", "", "", fmt.Errorf("Meta says the access token is not valid")
+	}
 
-	// 2. Find WABA ID from Granular Scopes
-	var discoveredWABAID string
+	// 2. WABA IDs the token was granted
+	var wabaIDs []string
 	for _, scope := range debugInfo.GranularScopes {
 		if scope.Scope == "whatsapp_business_management" {
-			if len(scope.TargetIds) > 0 {
-				discoveredWABAID = scope.TargetIds[0]
-				break
-			}
+			wabaIDs = append(wabaIDs, scope.TargetIds...)
 		}
 	}
 
-	if discoveredWABAID == "" {
+	if len(wabaIDs) == 0 {
 		a.Log.Warn("No WABA ID found in granular scopes, falling back to /me/accounts strategy")
 		sharedInfo, err := a.WhatsApp.GetSharedWABA(ctx, accessToken)
-		if err == nil && len(sharedInfo.Data) > 0 {
-			discoveredWABAID = sharedInfo.Data[0].ID
+		if err != nil {
+			return "", "", "", fmt.Errorf("could not discover WhatsApp Business Account ID from token: %w", err)
+		}
+		for _, waba := range sharedInfo.Data {
+			wabaIDs = append(wabaIDs, waba.ID)
 		}
 	}
 
-	if discoveredWABAID == "" {
+	if len(wabaIDs) == 0 {
 		return "", "", "", fmt.Errorf("could not discover WhatsApp Business Account ID from token")
 	}
 
-	wabaID = discoveredWABAID
+	if wabaID == "" {
+		wabaID = wabaIDs[0]
+	} else {
+		granted := false
+		for _, id := range wabaIDs {
+			if id == wabaID {
+				granted = true
+				break
+			}
+		}
+		if !granted {
+			return "", "", "", fmt.Errorf("WhatsApp Business Account %s was not shared with this app in the sign-up", wabaID)
+		}
+	}
 	a.Log.Info("Discovered WABA ID", "waba_id", wabaID)
 
-	if phoneID == "" {
-		phonesResp, err := a.WhatsApp.GetWABAPhoneNumbers(ctx, wabaID, accessToken)
-		if err != nil {
-			a.Log.Error("Failed to fetch phone numbers from Meta", "error", err)
-			return "", "", "", fmt.Errorf("failed to fetch phone numbers from WABA: %w", err)
+	if phoneID != "" {
+		if _, err := a.WhatsApp.VerifyPhoneOwnership(ctx, phoneID, wabaID, accessToken, a.Config.WhatsApp.APIVersion); err != nil {
+			return "", "", "", fmt.Errorf("Meta could not confirm this phone number: %w", err)
 		}
-
-		if len(phonesResp.Data) == 0 {
-			return "", "", "", fmt.Errorf("no phone numbers found in this WhatsApp Business Account")
-		}
-
-		if len(phonesResp.Data) > 1 {
-			a.Log.Warn("Multiple phone numbers discovered in WABA; picking the first one", "count", len(phonesResp.Data))
-		}
-
-		// User selects only ONE account in the flow, so we take the first one found.
-		phone := phonesResp.Data[0]
-		phoneID = phone.ID
-		name = fmt.Sprintf("%s (%s)", phone.VerifiedName, phone.DisplayPhoneNumber)
-		a.Log.Info("Discovered Phone ID", "phone_id", phoneID)
+		return phoneID, wabaID, name, nil
 	}
+
+	phonesResp, err := a.WhatsApp.GetWABAPhoneNumbers(ctx, wabaID, accessToken)
+	if err != nil {
+		a.Log.Error("Failed to fetch phone numbers from Meta", "error", err)
+		return "", "", "", fmt.Errorf("failed to fetch phone numbers from WABA: %w", err)
+	}
+
+	if len(phonesResp.Data) == 0 {
+		return "", "", "", fmt.Errorf("no phone numbers found in this WhatsApp Business Account")
+	}
+
+	if len(phonesResp.Data) > 1 {
+		a.Log.Warn("Multiple phone numbers discovered in WABA; picking the first one", "count", len(phonesResp.Data))
+	}
+
+	// User selects only ONE account in the flow, so we take the first one found.
+	phone := phonesResp.Data[0]
+	phoneID = phone.ID
+	name = fmt.Sprintf("%s (%s)", phone.VerifiedName, phone.DisplayPhoneNumber)
+	a.Log.Info("Discovered Phone ID", "phone_id", phoneID)
 
 	return phoneID, wabaID, name, nil
 }
@@ -757,16 +840,28 @@ func (a *App) createOrUpdateAccount(ctx context.Context, orgID uuid.UUID, phoneI
 	var oldAccount *models.WhatsAppAccount
 
 	// Use Unscoped to find even soft-deleted accounts to avoid unique constraint violations
-	if err := a.DB.Unscoped().Where("phone_id = ? AND organization_id = ?", phoneID, orgID).First(&account).Error; err == nil {
+	if err := a.DB.Unscoped().Where("phone_id = ? AND organization_id = ?", phoneID, orgID).Order("deleted_at DESC NULLS FIRST, created_at ASC").First(&account).Error; err == nil {
 		existingAccount = true
 		temp := account
 		oldAccount = &temp
+		// A deleted account for this number comes back.
+		account.DeletedAt = gorm.DeletedAt{}
+	}
+
+	keepID := uuid.Nil
+	if existingAccount {
+		keepID = account.ID
+	}
+	if taken, err := a.claimPhoneID(orgID, phoneID, keepID); err != nil {
+		return nil, nil, false, nil, fmt.Errorf("failed to check phone number: %w", err)
+	} else if taken != "" {
+		return nil, nil, false, nil, &accountConflictError{msg: taken}
 	}
 
 	// Fetch phone info from Meta using WhatsApp service unconditionally
 	phoneInfo, err := a.WhatsApp.GetPhoneNumberInfo(ctx, phoneID, accessToken, a.Config.WhatsApp.APIVersion)
 	if err != nil {
-		a.Log.Warn("Failed to fetch phone info from Meta", "error", err)
+		return nil, nil, false, nil, fmt.Errorf("Meta could not confirm this phone number: %w", err)
 	}
 
 	if name == "" {
@@ -966,4 +1061,61 @@ func (a *App) defaultAPIVersion() string {
 func (a *App) encryptAccountSecrets(account *models.WhatsAppAccount) error {
 	return crypto.EncryptFields(a.Config.App.EncryptionKey,
 		&account.AccessToken, &account.AppSecret, &account.Pin)
+}
+
+// verifyAccountWithMeta asks Meta whether the token can see the phone number and
+// whether the number is in the WABA. Any Meta error refuses the account.
+func (a *App) verifyAccountWithMeta(phoneID, businessID, accessToken, apiVersion string) (*whatsapp.PhoneNumberInfo, error) {
+	if a.WhatsApp == nil {
+		return nil, fmt.Errorf("WhatsApp is not configured on this server")
+	}
+	info, err := a.WhatsApp.VerifyPhoneOwnership(context.Background(), phoneID, businessID, accessToken, apiVersion)
+	if err != nil {
+		a.Log.Warn("Meta did not confirm the WhatsApp account", "phone_id", phoneID, "business_id", businessID, "error", err)
+		return nil, fmt.Errorf("Meta could not confirm this number with the access token and Business Account ID given: %s", err.Error())
+	}
+	return info, nil
+}
+
+// accountConflictError means the number already belongs to another account.
+type accountConflictError struct{ msg string }
+
+func (e *accountConflictError) Error() string { return e.msg }
+
+// claimPhoneID makes sure no other live account on the server has this phone
+// number ID. It returns a message for the user when one does. Deleted accounts
+// give the number up: their phone_id is renamed (the row and its history stay),
+// so the unique index doesn't block the number's owner forever. keepID is the
+// account being saved, which is left alone.
+func (a *App) claimPhoneID(orgID uuid.UUID, phoneID string, keepID uuid.UUID) (string, error) {
+	var other models.WhatsAppAccount
+	q := a.DB.Where("phone_id = ?", phoneID)
+	if keepID != uuid.Nil {
+		q = q.Where("id <> ?", keepID)
+	}
+	err := q.Order("created_at ASC").First(&other).Error
+	if err == nil {
+		if other.OrganizationID == orgID {
+			return fmt.Sprintf("This number is already added as the account %q", other.Name), nil
+		}
+		return "This number is already connected to another organisation on this server. Remove it there first.", nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+
+	release := a.DB.Unscoped().Model(&models.WhatsAppAccount{}).
+		Where("phone_id = ? AND deleted_at IS NOT NULL", phoneID)
+	if keepID != uuid.Nil {
+		release = release.Where("id <> ?", keepID)
+	}
+	if err := release.UpdateColumn("phone_id", gorm.Expr(models.ReleasedPhoneIDSQL)).Error; err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+// isUniqueViolation reports a Postgres unique-index error.
+func isUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "SQLSTATE 23505")
 }

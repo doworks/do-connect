@@ -216,12 +216,21 @@ func (a *App) AcceptRefusedWebhook(r *fastglue.Request) error {
 	if err := json.Unmarshal([]byte(row.Body), &payload); err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusUnprocessableEntity, "This event can't be read", nil, "")
 	}
-	// Only the number this event was refused for, so accepting can't slip in
-	// events for another organisation's number.
+	// Only the number this event was refused for, and changes without a number
+	// (such as template updates) only for this account's WABA, so accepting
+	// can't slip in events for another organisation.
+	var account models.WhatsAppAccount
+	if err := a.DB.Where("id = ? AND organization_id = ?", accountID, orgID).First(&account).Error; err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Account not found", nil, "")
+	}
 	for _, entry := range payload.Entry {
 		for _, change := range entry.Changes {
-			if id := change.Value.Metadata.PhoneNumberID; id != "" && id != row.PhoneNumberID {
+			id := change.Value.Metadata.PhoneNumberID
+			if id != "" && (id != row.PhoneNumberID || id != account.PhoneID) {
 				return r.SendErrorEnvelope(fasthttp.StatusUnprocessableEntity, "This event mixes several numbers and can't be accepted", nil, "")
+			}
+			if id == "" && entry.ID != account.BusinessID {
+				return r.SendErrorEnvelope(fasthttp.StatusUnprocessableEntity, "This event is for another WhatsApp Business Account and can't be accepted", nil, "")
 			}
 		}
 	}

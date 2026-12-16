@@ -53,7 +53,11 @@ func (a *App) processQueuedMessage(row *models.IncomingWebhook, msg IncomingText
 	saved := true
 	if messageTypesThatSave[msg.Type] && msg.ID != "" {
 		var count int64
-		a.DB.Model(&models.Message{}).Where("whats_app_message_id = ?", msg.ID).Count(&count)
+		q := a.DB.Model(&models.Message{}).Where("whats_app_message_id = ?", msg.ID)
+		if account, err := a.getWhatsAppAccountCached(row.PhoneNumberID); err == nil {
+			q = q.Where("organization_id = ?", account.OrganizationID)
+		}
+		q.Count(&count)
 		saved = count > 0
 	}
 	updates := map[string]any{"attempts": row.Attempts}

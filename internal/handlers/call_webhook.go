@@ -64,34 +64,37 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 			"call_id", ce.ID, "payload", ce.BizOpaqueCallbackData)
 	}
 
-	// Check if this call_id belongs to an existing outgoing session
-	if a.CallManager != nil {
-		session := a.CallManager.GetSession(ce.ID)
-		if session != nil && session.Direction == models.CallDirectionOutgoing {
-			sdp := ""
-			if ce.Session != nil {
-				sdp = ce.Session.SDP
-			}
-			a.CallManager.HandleOutgoingCallWebhook(ce.ID, ce.Event, sdp)
-			return
-		}
-	}
-
-	// Handle business-initiated events when session is already cleaned up
-	// (e.g., terminate webhook arrives after PeerConnection closed)
-	if ce.Direction == "BUSINESS_INITIATED" {
-		a.handleOrphanedOutgoingCallEvent(ce.ID, ce.Event, ce.Duration)
-		return
-	}
-
-	// --- Incoming call flow ---
-
-	// Look up the WhatsApp account
+	// Look up the WhatsApp account. Calls and their logs are only ever looked
+	// up within its organisation.
 	account, err := a.getWhatsAppAccountCached(phoneNumberID)
 	if err != nil {
 		a.Log.Error("Failed to find WhatsApp account for call", "error", err, "phone_id", phoneNumberID)
 		return
 	}
+
+	// Check if this call_id belongs to an existing outgoing session
+	session, foreign := a.callSessionFor(ce.ID, account.OrganizationID)
+	if foreign {
+		a.Log.Warn("Call event for another organisation's call, ignored", "call_id", ce.ID, "phone_id", phoneNumberID)
+		return
+	}
+	if session != nil && session.Direction == models.CallDirectionOutgoing {
+		sdp := ""
+		if ce.Session != nil {
+			sdp = ce.Session.SDP
+		}
+		a.CallManager.HandleOutgoingCallWebhook(ce.ID, ce.Event, sdp)
+		return
+	}
+
+	// Handle business-initiated events when session is already cleaned up
+	// (e.g., terminate webhook arrives after PeerConnection closed)
+	if ce.Direction == "BUSINESS_INITIATED" {
+		a.handleOrphanedOutgoingCallEvent(account.OrganizationID, ce.ID, ce.Event, ce.Duration)
+		return
+	}
+
+	// --- Incoming call flow ---
 
 	// Skip if phone number is missing (username user — BSUID-only calling not yet supported)
 	if ce.From == "" {
@@ -208,7 +211,6 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 
 		// Delegate to CallManager with the SDP offer.
 		if handled {
-			session := a.CallManager.GetSession(ce.ID)
 			if session == nil {
 				var stickyAgentID *uuid.UUID
 				if route != nil {
@@ -236,10 +238,8 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 		})
 
 		// Notify CallManager if session exists
-		if a.IsCallingEnabledForOrg(account.OrganizationID) {
-			if session := a.CallManager.GetSession(ce.ID); session != nil {
-				a.CallManager.HandleCallEvent(ce.ID, ce.Event)
-			}
+		if a.IsCallingEnabledForOrg(account.OrganizationID) && session != nil {
+			a.CallManager.HandleCallEvent(ce.ID, ce.Event)
 		}
 
 		a.broadcastCallEvent(account.OrganizationID, websocket.TypeCallAnswered, map[string]any{
@@ -291,7 +291,7 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 		}
 
 		// Notify CallManager to clean up
-		if a.CallManager != nil {
+		if session != nil {
 			a.CallManager.EndCall(ce.ID)
 		}
 
@@ -345,6 +345,23 @@ func (a *App) processCallWebhook(phoneNumberID string, call any) {
 	}
 }
 
+// callSessionFor returns the live call session for callID if it belongs to orgID.
+// foreign is true when the call is live for another organisation, whose call an
+// event for this number must never touch.
+func (a *App) callSessionFor(callID string, orgID uuid.UUID) (session *calling.CallSession, foreign bool) {
+	if a.CallManager == nil {
+		return nil, false
+	}
+	session = a.CallManager.GetSession(callID)
+	if session == nil {
+		return nil, false
+	}
+	if session.OrganizationID != orgID {
+		return nil, true
+	}
+	return session, false
+}
+
 // getOrCreateCallLog finds an existing CallLog by WhatsApp call ID, or creates one
 // if it doesn't exist. This handles cases where WhatsApp skips the "ringing" event
 // and sends "connect" as the first event.
@@ -385,10 +402,10 @@ func (a *App) getOrCreateCallLog(account *models.WhatsAppAccount, contact *model
 // handleOrphanedOutgoingCallEvent handles business-initiated call webhooks
 // when the session has already been cleaned up (e.g., terminate arrives after
 // PeerConnection closed). Updates the call log and broadcasts WebSocket events.
-func (a *App) handleOrphanedOutgoingCallEvent(callID, event string, duration int) {
+func (a *App) handleOrphanedOutgoingCallEvent(orgID uuid.UUID, callID, event string, duration int) {
 	// Find the call log by WhatsApp call ID
 	var callLog models.CallLog
-	if err := a.DB.Where("whatsapp_call_id = ?", callID).First(&callLog).Error; err != nil {
+	if err := a.DB.Where("whatsapp_call_id = ? AND organization_id = ?", callID, orgID).First(&callLog).Error; err != nil {
 		a.Log.Debug("No call log found for orphaned outgoing event", "call_id", callID, "event", event)
 		return
 	}
@@ -431,8 +448,17 @@ func (a *App) handleOrphanedOutgoingCallEvent(callID, event string, duration int
 
 // processCallStatusWebhook handles business-initiated call status webhooks
 // (RINGING, ACCEPTED, REJECTED) that arrive in the statuses array under field="calls".
-func (a *App) processCallStatusWebhook(status WebhookStatus) {
+func (a *App) processCallStatusWebhook(phoneNumberID string, status WebhookStatus) {
 	if a.CallManager == nil {
+		return
+	}
+	account, err := a.getWhatsAppAccountCached(phoneNumberID)
+	if err != nil {
+		a.Log.Debug("No account for call status", "phone_id", phoneNumberID, "call_id", status.ID)
+		return
+	}
+	if session, _ := a.callSessionFor(status.ID, account.OrganizationID); session == nil {
+		a.Log.Debug("No call of this organisation for call status", "call_id", status.ID)
 		return
 	}
 

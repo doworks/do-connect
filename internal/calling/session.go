@@ -3,6 +3,7 @@ package calling
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"sync"
@@ -171,6 +172,8 @@ type Manager struct {
 	phones   PhoneRinger       // nil: calls ring only in browsers
 	redis    *redis.Client
 	assigner *assignment.Assigner
+	// httpClient sends IVR and transfer callbacks; see SetHTTPClient.
+	httpClient *http.Client
 }
 
 // NewManager creates a new call session manager
@@ -237,7 +240,7 @@ func (m *Manager) HandleIncomingCall(account *models.WhatsAppAccount, contact *m
 	// Load IVR flow if assigned (cached). Skipped for sticky-routed calls —
 	// those bypass IVR entirely and go straight to a transfer.
 	if stickyAgentID == nil && callLog.IVRFlowID != nil {
-		session.IVRFlow = m.getIVRFlowCached(*callLog.IVRFlowID)
+		session.IVRFlow = m.getIVRFlowCached(account.OrganizationID, *callLog.IVRFlowID)
 	}
 
 	m.mu.Lock()

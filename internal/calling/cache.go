@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,8 +20,9 @@ const (
 	callingCacheTTL        = 6 * time.Hour
 )
 
-// getIVRFlowCached returns an IVR flow by ID, reading from Redis first.
-func (m *Manager) getIVRFlowCached(flowID uuid.UUID) *models.IVRFlow {
+// getIVRFlowCached returns an IVR flow by ID, reading from Redis first. Only a
+// flow of the call's organisation is returned.
+func (m *Manager) getIVRFlowCached(orgID, flowID uuid.UUID) *models.IVRFlow {
 	ctx := context.Background()
 	key := ivrFlowCachePrefix + flowID.String()
 
@@ -27,13 +30,16 @@ func (m *Manager) getIVRFlowCached(flowID uuid.UUID) *models.IVRFlow {
 	if cached, err := m.redis.Get(ctx, key).Result(); err == nil && cached != "" {
 		var flow models.IVRFlow
 		if json.Unmarshal([]byte(cached), &flow) == nil {
+			if flow.OrganizationID != orgID {
+				return nil
+			}
 			return &flow
 		}
 	}
 
 	// Cache miss — DB
 	var flow models.IVRFlow
-	if err := m.db.First(&flow, flowID).Error; err != nil {
+	if err := m.db.Where("id = ? AND organization_id = ?", flowID, orgID).First(&flow).Error; err != nil {
 		return nil
 	}
 
@@ -113,7 +119,7 @@ func (m *Manager) getOrgCallingSettingsCached(orgID uuid.UUID) orgCallingSetting
 	if cached, err := m.redis.Get(ctx, key).Result(); err == nil && cached != "" {
 		var cos cachedOrgSettings
 		if json.Unmarshal([]byte(cached), &cos) == nil {
-			m.applyOrgOverrides(&s, cos.Settings)
+			m.applyOrgOverrides(&s, orgID, cos.Settings)
 			return s
 		}
 	}
@@ -131,12 +137,12 @@ func (m *Manager) getOrgCallingSettingsCached(orgID uuid.UUID) orgCallingSetting
 		m.redis.Set(ctx, key, string(data), callingCacheTTL)
 	}
 
-	m.applyOrgOverrides(&s, org.Settings)
+	m.applyOrgOverrides(&s, orgID, org.Settings)
 	return s
 }
 
 // applyOrgOverrides applies org-level JSONB overrides to calling settings.
-func (m *Manager) applyOrgOverrides(s *orgCallingSettings, settings map[string]any) {
+func (m *Manager) applyOrgOverrides(s *orgCallingSettings, orgID uuid.UUID, settings map[string]any) {
 	if settings == nil {
 		return
 	}
@@ -147,10 +153,14 @@ func (m *Manager) applyOrgOverrides(s *orgCallingSettings, settings map[string]a
 		s.TransferTimeoutSecs = int(v)
 	}
 	if v, ok := settings["hold_music_file"].(string); ok && v != "" {
-		s.HoldMusicFile = m.config.AudioDir + "/" + v
+		if name := m.orgAudioFile(orgID, v); name != "" {
+			s.HoldMusicFile = filepath.Join(m.config.AudioDir, name)
+		}
 	}
 	if v, ok := settings["ringback_file"].(string); ok && v != "" {
-		s.RingbackFile = m.config.AudioDir + "/" + v
+		if name := m.orgAudioFile(orgID, v); name != "" {
+			s.RingbackFile = filepath.Join(m.config.AudioDir, name)
+		}
 	}
 	if v, ok := settings["incoming_call_mode"].(string); ok && ValidIncomingMode(v) {
 		s.IncomingCallMode = v
@@ -164,6 +174,28 @@ func (m *Manager) applyOrgOverrides(s *orgCallingSettings, settings map[string]a
 	if v, ok := settings["decline_ends_call"].(bool); ok {
 		s.DeclineEndsCall = v
 	}
+}
+
+// orgAudioFile returns the file name an organisation's hold music or ringback
+// setting may use inside AudioDir, or "" when it may not. Only the base name is
+// kept, and it must be one of the organisation's own uploads (org_<id>_...) or
+// one of the server's default files, so a setting can't reach another
+// organisation's file or anything outside AudioDir.
+func (m *Manager) orgAudioFile(orgID uuid.UUID, setting string) string {
+	name := filepath.Base(strings.ReplaceAll(setting, "\\", "/"))
+	if name == "." || name == "/" || name == ".." || name == "" {
+		return ""
+	}
+	if orgID != uuid.Nil && strings.HasPrefix(name, "org_"+orgID.String()+"_") {
+		return name
+	}
+	for _, def := range []string{m.config.HoldMusicFile, m.config.RingbackFile} {
+		if def != "" && name == filepath.Base(def) {
+			return def
+		}
+	}
+	m.log.Warn("Ignoring organisation audio file that isn't its own", "org_id", orgID, "file", name)
+	return ""
 }
 
 // GetIVRFlowByConfig is the public wrapper for getIVRFlowByConfigCached,

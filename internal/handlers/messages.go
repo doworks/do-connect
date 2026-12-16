@@ -145,6 +145,65 @@ func (a *App) senderUser(userID uuid.UUID) *models.User {
 // maxHeaderMediaBytes is WhatsApp's largest document size for a template header.
 const maxHeaderMediaBytes = 100 * 1024 * 1024
 
+// headerMediaLimit is WhatsApp's largest size for a template header of this type,
+// so a header_media_url download never reads more than Meta would take.
+func headerMediaLimit(headerType string) int64 {
+	switch headerType {
+	case "IMAGE":
+		return 5 * 1024 * 1024
+	case "VIDEO":
+		return 16 * 1024 * 1024
+	default:
+		return maxHeaderMediaBytes
+	}
+}
+
+// fetchHeaderMedia downloads a template header from a URL given with the send.
+// The URL comes from the caller, so it goes through the server's SSRF-safe
+// client (no private or internal addresses), only over http(s), with at most
+// three redirects, and never reads more than limit bytes. On failure it returns
+// the HTTP status to answer with.
+func (a *App) fetchHeaderMedia(rawURL string, limit int64) ([]byte, string, int, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("header_media_url must be an http or https address")
+	}
+	if a.HTTPClient == nil {
+		return nil, "", fasthttp.StatusInternalServerError, fmt.Errorf("Failed to download header media from URL")
+	}
+	client := *a.HTTPClient
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return fmt.Errorf("too many redirects")
+		}
+		if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
+			return fmt.Errorf("redirect to a non-http address")
+		}
+		return nil
+	}
+	resp, err := client.Get(rawURL)
+	if err != nil {
+		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("Failed to download header media from URL: %s", err.Error())
+	}
+	defer resp.Body.Close() //nolint:errcheck
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("Header media URL returned status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		a.Log.Error("Failed to read header media from URL", "error", err)
+		return nil, "", fasthttp.StatusInternalServerError, fmt.Errorf("Failed to read header media from URL")
+	}
+	if int64(len(data)) > limit {
+		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("Header media is larger than WhatsApp allows")
+	}
+	mimeType := resp.Header.Get("Content-Type")
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	return data, mimeType, 0, nil
+}
+
 // DefaultSendOptions returns options suitable for agent UI sends
 func DefaultSendOptions() MessageSendOptions {
 	return MessageSendOptions{
@@ -779,9 +838,9 @@ type SendTemplateMessageRequest struct {
 // SendTemplateMessage sends a template message to a contact or phone number.
 // Accepts either JSON body or multipart/form-data (when a header media file is included).
 func (a *App) SendTemplateMessage(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChat, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req SendTemplateMessageRequest
@@ -913,11 +972,12 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 		if err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid contact_id", nil, "")
 		}
-		c, err := findByIDAndOrg[models.Contact](a.DB, r, cID, orgID, "Contact")
-		if err != nil {
-			return nil
+		// Users without full contact access only reach their assigned contacts, as in SendMessage.
+		var c models.Contact
+		if err := a.scopeAssignedContact(a.DB.Where("id = ? AND organization_id = ?", cID, orgID), userID, orgID).First(&c).Error; err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
 		}
-		contact = c
+		contact = &c
 	} else {
 		// Find or create contact from phone number
 		phoneNumber := utils.NormalizePhone(req.PhoneNumber, a.defaultCountryCode(orgID))
@@ -926,7 +986,14 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 		}
 		var c models.Contact
 		err := a.DB.Where("phone_number = ? AND organization_id = ?", phoneNumber, orgID).First(&c).Error
-		if err != nil {
+		if err == nil {
+			// An existing chat: same rule as sending by contact_id.
+			var scoped int64
+			a.scopeAssignedContact(a.DB.Model(&models.Contact{}).Where("id = ?", c.ID), userID, orgID).Count(&scoped)
+			if scoped == 0 {
+				return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
+			}
+		} else {
 			// Contact not found, create new one
 			c = models.Contact{
 				BaseModel:      models.BaseModel{ID: uuid.New()},
@@ -1005,27 +1072,11 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 			headerMediaID = req.HeaderMediaID
 		} else if req.HeaderMediaURL != "" {
 			// Option 2: Download from URL, then upload to WhatsApp
-			fetchClient := &http.Client{Timeout: 30 * time.Second}
-			resp, err := fetchClient.Get(req.HeaderMediaURL)
+			data, mimeType, status, err := a.fetchHeaderMedia(req.HeaderMediaURL, headerMediaLimit(template.HeaderType))
 			if err != nil {
-				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Failed to download header media from URL: "+err.Error(), nil, "")
+				return r.SendErrorEnvelope(status, err.Error(), nil, "")
 			}
-			defer resp.Body.Close() //nolint:errcheck
-			if resp.StatusCode != http.StatusOK {
-				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, fmt.Sprintf("Header media URL returned status %d", resp.StatusCode), nil, "")
-			}
-			headerMediaData, err = io.ReadAll(io.LimitReader(resp.Body, maxHeaderMediaBytes+1))
-			if err != nil {
-				a.Log.Error("Failed to read header media from URL", "error", err)
-				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to read header media from URL", nil, "")
-			}
-			if len(headerMediaData) > maxHeaderMediaBytes {
-				return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Header media is larger than WhatsApp allows", nil, "")
-			}
-			headerMimeType = resp.Header.Get("Content-Type")
-			if headerMimeType == "" {
-				headerMimeType = "application/octet-stream"
-			}
+			headerMediaData, headerMimeType = data, mimeType
 		} else if len(headerFileData) > 0 {
 			// Option 3: Multipart file upload
 			headerMediaData = headerFileData

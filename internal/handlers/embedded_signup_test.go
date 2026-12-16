@@ -42,6 +42,12 @@ func TestApp_ExchangeToken_Success_AutoRegistration(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"access_token": "EAABwzLixnjYBO1234567890",
 			})
+		case strings.HasSuffix(path, "/debug_token"):
+			// Meta's answer names the WABA the sign-up granted.
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"is_valid": true,
+				"granular_scopes": []map[string]any{{"scope": "whatsapp_business_management", "target_ids": []string{wabaID}}}}})
+		case strings.Contains(path, wabaID) && strings.HasSuffix(path, "/phone_numbers"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": phoneID}}})
 		case strings.Contains(path, phoneID):
 			if strings.HasSuffix(path, "/register") {
 				// Registration
@@ -133,6 +139,12 @@ func TestApp_ExchangeToken_Success_PendingRegistration(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"access_token": "test_token",
 			})
+		case strings.HasSuffix(path, "/debug_token"):
+			// Meta's answer names the WABA the sign-up granted.
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"is_valid": true,
+				"granular_scopes": []map[string]any{{"scope": "whatsapp_business_management", "target_ids": []string{wabaID}}}}})
+		case strings.Contains(path, wabaID) && strings.HasSuffix(path, "/phone_numbers"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": phoneID}}})
 		case strings.Contains(path, phoneID):
 			if strings.HasSuffix(path, "/register") {
 				// Registration fails - PIN already exists
