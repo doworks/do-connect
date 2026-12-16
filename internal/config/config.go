@@ -32,6 +32,17 @@ type Config struct {
 	Clinic       ClinicConfig       `koanf:"clinic"`
 	Push         PushConfig         `koanf:"push"`
 	Demo         DemoConfig         `koanf:"demo"`
+	Cloud        CloudConfig        `koanf:"cloud"`
+}
+
+// CloudConfig marks a server that hosts many unrelated companies who sign up
+// by themselves. When Shared is true, features that let one company reach the
+// server itself or other companies are switched off: custom SSO providers,
+// JavaScript custom actions, company-chosen Meta app secrets (only the
+// [whatsapp] app secret is trusted), and demo simulation. Leave it false on a
+// server that belongs to one company.
+type CloudConfig struct {
+	Shared bool `koanf:"shared"`
 }
 
 // DemoConfig is for a demo server whose sample contacts have made-up numbers.
