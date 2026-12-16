@@ -28,6 +28,8 @@ type fakeOAuthProvider struct {
 	UserID    string
 	UserEmail string
 	UserName  string
+	// EmailVerified, when set, is sent as the email_verified claim.
+	EmailVerified *bool
 
 	// State capture for assertions.
 	LastTokenCode string
@@ -58,11 +60,15 @@ func newFakeOAuth(t *testing.T) *fakeOAuthProvider {
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		info := map[string]any{
 			"sub":   f.UserID,
 			"email": f.UserEmail,
 			"name":  f.UserName,
-		})
+		}
+		if f.EmailVerified != nil {
+			info["email_verified"] = *f.EmailVerified
+		}
+		_ = json.NewEncoder(w).Encode(info)
 	})
 	f.server = httptest.NewServer(mux)
 	t.Cleanup(f.server.Close)
@@ -110,11 +116,13 @@ func createCustomSSOProvider(t *testing.T, app *handlers.App, orgID uuid.UUID, f
 
 // --- GetPublicSSOProviders ---
 
-func TestApp_GetPublicSSOProviders_DedupsByType(t *testing.T) {
+func TestApp_GetPublicSSOProviders_OnlyUnambiguousWithoutOrg(t *testing.T) {
 	app := newSSOApp(t)
+	require.NoError(t, app.DB.Exec("DELETE FROM sso_providers").Error)
 	org1 := testutil.CreateTestOrganization(t, app.DB)
 	org2 := testutil.CreateTestOrganization(t, app.DB)
-	// Two different orgs both have google enabled — should appear once.
+	// Two different orgs both have google enabled — without an org it is
+	// ambiguous and must not be offered.
 	require.NoError(t, app.DB.Create(&models.SSOProvider{
 		BaseModel: models.BaseModel{ID: uuid.New()}, OrganizationID: org1.ID, Provider: "google", ClientID: "g1", ClientSecret: "s1", IsEnabled: true,
 	}).Error)
@@ -129,23 +137,33 @@ func TestApp_GetPublicSSOProviders_DedupsByType(t *testing.T) {
 		BaseModel: models.BaseModel{ID: uuid.New()}, OrganizationID: org1.ID, Provider: "microsoft", ClientID: "ms1", ClientSecret: "s4", IsEnabled: false,
 	}).Error)
 
-	req := testutil.NewGETRequest(t)
-	require.NoError(t, app.GetPublicSSOProviders(req))
-	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
-
-	var resp struct {
-		Data []handlers.SSOProviderPublic `json:"data"`
+	providers := func(orgSlug string) map[string]bool {
+		req := testutil.NewGETRequest(t)
+		if orgSlug != "" {
+			testutil.SetQueryParam(req, "org", orgSlug)
+		}
+		require.NoError(t, app.GetPublicSSOProviders(req))
+		require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+		var resp struct {
+			Data []handlers.SSOProviderPublic `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &resp))
+		got := make(map[string]bool)
+		for _, p := range resp.Data {
+			got[p.Provider] = true
+		}
+		return got
 	}
-	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &resp))
 
-	got := make(map[string]bool)
-	for _, p := range resp.Data {
-		got[p.Provider] = true
-	}
-	assert.True(t, got["google"])
-	assert.True(t, got["github"])
+	got := providers("")
+	assert.Equal(t, map[string]bool{"github": true}, got, "only providers exactly one organization uses are offered without an org")
+
+	got = providers(org2.Slug)
+	assert.Equal(t, map[string]bool{"google": true}, got, "the org's own providers are offered with its slug")
+
+	got = providers(org1.Slug)
+	assert.Equal(t, map[string]bool{"google": true, "github": true}, got)
 	assert.False(t, got["microsoft"], "disabled provider must not be exposed")
-	assert.Len(t, resp.Data, 2, "two providers across 3 enabled rows")
 }
 
 // --- GetSSOSettings (admin) ---
@@ -159,7 +177,7 @@ func TestApp_GetSSOSettings_HidesSecretButReportsHasSecret(t *testing.T) {
 	}).Error)
 
 	req := testutil.NewGETRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 
 	require.NoError(t, app.GetSSOSettings(req))
 	require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
@@ -187,7 +205,7 @@ func TestApp_UpdateSSOProvider_CreateCustomRequiresURLs(t *testing.T) {
 		"client_secret": "secret",
 		"is_enabled":    true,
 	})
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 	testutil.SetPathParam(req, "provider", "custom")
 
 	require.NoError(t, app.UpdateSSOProvider(req))
@@ -202,7 +220,7 @@ func TestApp_UpdateSSOProvider_InvalidProviderRejected(t *testing.T) {
 		"client_id":     "id",
 		"client_secret": "s",
 	})
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 	testutil.SetPathParam(req, "provider", "okta") // not in allowlist
 
 	require.NoError(t, app.UpdateSSOProvider(req))
@@ -219,7 +237,7 @@ func TestApp_UpdateSSOProvider_EncryptsClientSecret(t *testing.T) {
 		"client_secret": "PLAIN-SSO-SECRET",
 		"is_enabled":    true,
 	})
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 	testutil.SetPathParam(req, "provider", "google")
 
 	require.NoError(t, app.UpdateSSOProvider(req))
@@ -246,7 +264,7 @@ func TestApp_UpdateSSOProvider_OmittingSecretLeavesUnchanged(t *testing.T) {
 		"client_id":  "new-id",
 		"is_enabled": true,
 	})
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 	testutil.SetPathParam(req, "provider", "google")
 
 	require.NoError(t, app.UpdateSSOProvider(req))
@@ -269,7 +287,7 @@ func TestApp_DeleteSSOProvider_Success(t *testing.T) {
 	}).Error)
 
 	req := testutil.NewRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 	testutil.SetPathParam(req, "provider", "google")
 
 	require.NoError(t, app.DeleteSSOProvider(req))
@@ -285,7 +303,7 @@ func TestApp_DeleteSSOProvider_NotFound(t *testing.T) {
 	org := testutil.CreateTestOrganization(t, app.DB)
 
 	req := testutil.NewRequest(t)
-	testutil.SetAuthContext(req, org.ID, uuid.New())
+	testutil.SetAuthContext(req, org.ID, ssoAdmin(t, app, org.ID))
 	testutil.SetPathParam(req, "provider", "google")
 
 	require.NoError(t, app.DeleteSSOProvider(req))
@@ -303,7 +321,7 @@ func TestApp_DeleteSSOProvider_CrossOrgIsolation(t *testing.T) {
 	require.NoError(t, app.DB.Create(rec).Error)
 
 	req := testutil.NewRequest(t)
-	testutil.SetAuthContext(req, orgB.ID, uuid.New())
+	testutil.SetAuthContext(req, orgB.ID, ssoAdmin(t, app, orgB.ID))
 	testutil.SetPathParam(req, "provider", "google")
 
 	require.NoError(t, app.DeleteSSOProvider(req))
@@ -347,7 +365,7 @@ func TestApp_InitSSO_StoresStateInRedisAndRedirects(t *testing.T) {
 	createCustomSSOProvider(t, app, org.ID, fake)
 
 	req := testutil.NewGETRequest(t)
-	req.RequestCtx.Request.SetRequestURI("http://example.test/api/auth/sso/custom/init")
+	req.RequestCtx.Request.SetRequestURI("http://example.test/api/auth/sso/custom/init?org=" + org.Slug)
 	req.RequestCtx.Request.SetHost("example.test")
 	testutil.SetPathParam(req, "provider", "custom")
 
@@ -641,4 +659,11 @@ func TestApp_CallbackSSO_DisabledExistingUserRejected(t *testing.T) {
 	assert.Contains(t, loc, "Account+is+disabled")
 	// No cookies set when account is disabled.
 	assert.Empty(t, testutil.GetResponseCookie(req, "whm_access"))
+}
+
+// ssoAdmin creates a member of the org who may manage its SSO settings.
+func ssoAdmin(t *testing.T, app *handlers.App, orgID uuid.UUID) uuid.UUID {
+	t.Helper()
+	role := testutil.CreateTestRoleWithKeys(t, app.DB, orgID, "sso-admin", []string{"settings.sso:read", "settings.sso:write"})
+	return testutil.CreateTestUser(t, app.DB, orgID, testutil.WithRoleID(&role.ID)).ID
 }
