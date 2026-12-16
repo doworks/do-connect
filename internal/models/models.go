@@ -93,6 +93,15 @@ type Organization struct {
 	Slug     string `gorm:"size:100;uniqueIndex;not null" json:"slug"`
 	Settings JSONB  `gorm:"type:jsonb;default:'{}'" json:"settings"`
 
+	// Self sign-up: SelfSignup marks a company created on the public sign-up
+	// page; only those see the setup wizard. OnboardingStep is the wizard step
+	// reached (1-4) and OnboardingCompletedAt when it was finished.
+	// TrialEndsAt is when the free trial ends (nil: no trial).
+	SelfSignup            bool       `gorm:"default:false" json:"self_signup,omitempty"`
+	OnboardingStep        int        `gorm:"default:0" json:"-"`
+	OnboardingCompletedAt *time.Time `json:"-"`
+	TrialEndsAt           *time.Time `json:"trial_ends_at,omitempty"`
+
 	// Relations
 	Users             []User             `gorm:"foreignKey:OrganizationID" json:"users,omitempty"`
 	UserOrganizations []UserOrganization `gorm:"foreignKey:OrganizationID" json:"user_organizations,omitempty"`
@@ -115,6 +124,9 @@ type User struct {
 	IsActive       bool       `gorm:"default:true" json:"is_active"`
 	IsAvailable    bool       `gorm:"default:true" json:"is_available"`    // Agent availability status (away/available)
 	IsSuperAdmin   bool       `gorm:"default:false" json:"is_super_admin"` // Super admin can access all organizations
+	// EmailVerificationPending is set for someone who signed up on the public
+	// page and hasn't typed the emailed code yet; they cannot sign in.
+	EmailVerificationPending bool `gorm:"default:false" json:"email_verification_pending,omitempty"`
 	// ClinicUser is the clinic system login this user acts as in the patient
 	// panel, when it differs from Email. Empty means the same email.
 	ClinicUser string `gorm:"size:255" json:"clinic_user,omitempty"`

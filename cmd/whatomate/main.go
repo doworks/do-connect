@@ -525,6 +525,27 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 		g.POST("/api/mobile/login", app.MobileLogin)
 		g.POST("/api/mobile/refresh", app.MobileRefresh)
 	}
+	// Self sign-up (public; each handler answers 404 unless [cloud] allow_signup)
+	g.GET("/api/signup/config", app.GetSignupConfig)
+	if cfg.Cloud.AllowSignup && !cfg.Email.Enabled() {
+		lo.Error("[cloud] allow_signup is on but [email] host/from are empty: sign-up will be refused until email is configured")
+	}
+	if cfg.RateLimit.Enabled {
+		window := time.Duration(cfg.RateLimit.WindowSeconds) * time.Second
+		g.POST("/api/signup", withRateLimit(app.Signup, middleware.RateLimitOpts{
+			Redis: rdb, Log: lo, Max: cfg.RateLimit.RegisterMaxAttempts, Window: window, KeyPrefix: "signup", TrustProxy: cfg.RateLimit.TrustProxy,
+		}))
+		g.POST("/api/signup/verify", withRateLimit(app.SignupVerify, middleware.RateLimitOpts{
+			Redis: rdb, Log: lo, Max: cfg.RateLimit.LoginMaxAttempts, Window: window, KeyPrefix: "signup_verify", TrustProxy: cfg.RateLimit.TrustProxy,
+		}))
+		g.POST("/api/signup/resend", withRateLimit(app.SignupResend, middleware.RateLimitOpts{
+			Redis: rdb, Log: lo, Max: cfg.RateLimit.RegisterMaxAttempts, Window: window, KeyPrefix: "signup_resend", TrustProxy: cfg.RateLimit.TrustProxy,
+		}))
+	} else {
+		g.POST("/api/signup", app.Signup)
+		g.POST("/api/signup/verify", app.SignupVerify)
+		g.POST("/api/signup/resend", app.SignupResend)
+	}
 	g.POST("/api/auth/logout", app.Logout)
 	g.POST("/api/mobile/logout", app.MobileLogout)
 	// The ringing screen declining while the app is closed: a signed pass, no sign-in.
@@ -568,7 +589,8 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 			path == "/api/auth/login" || path == "/api/auth/register" || path == "/api/auth/refresh" ||
 			path == "/api/auth/logout" || path == "/api/webhook" || path == "/ws" ||
 			path == "/api/mobile/login" || path == "/api/mobile/refresh" || path == "/api/mobile/logout" ||
-			path == "/api/mobile/call-decline" || path == "/api/mobile/call-photo" {
+			path == "/api/mobile/call-decline" || path == "/api/mobile/call-photo" ||
+			path == "/api/signup/config" || path == "/api/signup" || path == "/api/signup/verify" || path == "/api/signup/resend" {
 			return r
 		}
 		// Skip auth for SSO routes (they handle their own auth via state tokens)
@@ -635,6 +657,10 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.PUT("/api/me/password", app.ChangePassword)
 	g.PUT("/api/me/availability", app.UpdateAvailability)
 	g.GET("/api/me/organizations", app.ListMyOrganizations)
+
+	// Setup wizard for companies that signed up by themselves
+	g.GET("/api/onboarding", app.GetOnboarding)
+	g.PUT("/api/onboarding", app.UpdateOnboarding)
 
 	// Signed-in phones
 	g.GET("/api/mobile/devices", app.ListMobileDevices)

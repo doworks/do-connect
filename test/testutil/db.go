@@ -133,6 +133,8 @@ func runMigrations(db *gorm.DB) error {
 		&models.CallPermission{},
 		// Audit
 		&models.AuditLog{},
+		// Self sign-up
+		&models.EmailVerification{},
 	)
 }
 
@@ -180,6 +182,7 @@ func cleanupTables(db *gorm.DB) {
 		"webhooks",
 		"custom_actions",
 		"user_availability_logs",
+		"email_verifications",
 		"user_organizations",
 		"users",
 		"organizations",

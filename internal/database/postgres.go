@@ -120,6 +120,9 @@ func GetMigrationModels() []MigrationModel {
 		{"CallTransfer", &models.CallTransfer{}},
 		{"CallPermission", &models.CallPermission{}},
 		{"AuditLog", &models.AuditLog{}},
+
+		// Self sign-up
+		{"EmailVerification", &models.EmailVerification{}},
 	}
 }
 
