@@ -154,6 +154,9 @@ func (a *App) CreateCustomAction(r *fastglue.Request) error {
 	if req.ActionType != models.ActionTypeWebhook && req.ActionType != models.ActionTypeURL && req.ActionType != models.ActionTypeJavascript {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid action type. Must be webhook, url, or javascript", nil, "")
 	}
+	if req.ActionType == models.ActionTypeJavascript && a.javaScriptActionsOff() {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, javaScriptActionsOffMessage, nil, "")
+	}
 
 	// Validate config based on action type
 	if err := validateActionConfig(req.ActionType, req.Config); err != nil {
@@ -199,6 +202,10 @@ func (a *App) UpdateCustomAction(r *fastglue.Request) error {
 	var req CustomActionRequest
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
+	}
+	if a.javaScriptActionsOff() && (req.ActionType == models.ActionTypeJavascript ||
+		(req.ActionType == "" && action.ActionType == models.ActionTypeJavascript)) {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, javaScriptActionsOffMessage, nil, "")
 	}
 
 	// Build updates
@@ -323,6 +330,13 @@ func (a *App) ExecuteCustomAction(r *fastglue.Request) error {
 	case models.ActionTypeURL:
 		result, err = a.executeURLAction(*action, context)
 	case models.ActionTypeJavascript:
+		if a.javaScriptActionsOff() {
+			return r.SendEnvelope(ActionResult{
+				Success: false,
+				Message: javaScriptActionsOffMessage,
+				Toast:   &ToastConfig{Message: javaScriptActionsOffMessage, Type: "error"},
+			})
+		}
 		result, err = a.executeJavaScriptAction(*action, context)
 	default:
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Unknown action type", nil, "")
@@ -429,7 +443,7 @@ func (a *App) executeWebhookAction(action models.CustomAction, context map[strin
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxActionResponseBytes))
 
 	// Parse response
 	var responseData map[string]any
@@ -490,6 +504,23 @@ func (a *App) executeURLAction(action models.CustomAction, context map[string]an
 	}, nil
 }
 
+// Limits for custom actions. JavaScript runs inside the server, so a script
+// gets a short time and a fixed call depth; on a shared server
+// ([cloud] shared) JavaScript actions are off altogether.
+const (
+	maxActionResponseBytes = 1 << 20
+	maxJavaScriptCodeBytes = 64 << 10
+	javaScriptTimeout      = time.Second
+	javaScriptMaxCallDepth = 1000
+)
+
+const javaScriptActionsOffMessage = "JavaScript actions aren't available on this server"
+
+// javaScriptActionsOff is true on a shared server.
+func (a *App) javaScriptActionsOff() bool {
+	return a.Config != nil && a.Config.Cloud.Shared
+}
+
 // executeJavaScriptAction executes a JavaScript action server-side using goja.
 // The code runs in a sandboxed VM with no access to filesystem, network, or globals.
 func (a *App) executeJavaScriptAction(action models.CustomAction, context map[string]any) (*ActionResult, error) {
@@ -507,8 +538,15 @@ func (a *App) executeJavaScriptAction(action models.CustomAction, context map[st
 	if config.Code == "" {
 		return &ActionResult{Success: true, Message: "No code to execute"}, nil
 	}
+	if len(config.Code) > maxJavaScriptCodeBytes {
+		return nil, fmt.Errorf("javascript code is over %d bytes", maxJavaScriptCodeBytes)
+	}
 
 	vm := goja.New()
+	vm.SetMaxCallStackSize(javaScriptMaxCallDepth)
+	// A script that runs too long is stopped rather than holding the server.
+	timer := time.AfterFunc(javaScriptTimeout, func() { vm.Interrupt("time limit reached") })
+	defer timer.Stop()
 
 	// Inject context variables (read-only data)
 	if err := vm.Set("context", context); err != nil {
@@ -654,6 +692,9 @@ func validateActionConfig(actionType models.ActionType, config map[string]any) e
 	case models.ActionTypeJavascript:
 		if _, ok := config["code"]; !ok {
 			return &ValidationError{Field: "config.code", Message: "Code is required for JavaScript actions"}
+		}
+		if code, _ := config["code"].(string); len(code) > maxJavaScriptCodeBytes {
+			return &ValidationError{Field: "config.code", Message: fmt.Sprintf("Code must be at most %d KB", maxJavaScriptCodeBytes>>10)}
 		}
 	}
 	return nil
