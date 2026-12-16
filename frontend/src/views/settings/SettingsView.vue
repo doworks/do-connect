@@ -19,6 +19,7 @@ import MessageSoundSettings from '@/components/shared/MessageSoundSettings.vue'
 import { previewRingtone } from '@/lib/ringtone'
 import { isRebranded } from '@/lib/brand'
 import IncomingCallChoice from '@/components/calling/IncomingCallChoice.vue'
+import { shouldOpenSetup } from '@/lib/signup'
 
 const { t } = useI18n()
 const authStore = useAuthStore()
@@ -34,6 +35,10 @@ const orgID = computed(
 const userID = computed(() => authStore.user?.id || '')
 const canWriteAccounts = computed(() => authStore.hasPermission('accounts', 'write'))
 const canWriteGeneral = computed(() => authStore.hasPermission('settings.general', 'write'))
+
+// A company that signed up by itself can go back to the setup wizard until it is finished.
+const setupUnfinished = ref(false)
+shouldOpenSetup(authStore.hasPermission('organizations', 'write')).then(v => { setupUnfinished.value = v })
 
 const isSubmitting = ref(false)
 const isLoading = ref(true)
@@ -285,6 +290,15 @@ function togglePlayAudio(type: 'hold_music' | 'ringback') {
     <PageHeader :title="$t('settings.title')" :subtitle="$t('settings.subtitle')" :icon="Settings" icon-gradient="bg-gradient-to-br from-gray-500 to-gray-600 shadow-gray-500/20" />
     <ScrollArea class="flex-1">
       <div class="p-6 space-y-4 max-w-4xl mx-auto">
+        <div v-if="setupUnfinished" class="flex flex-col gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 sm:flex-row sm:items-center light:border-emerald-200 light:bg-emerald-50" data-testid="setup-banner">
+          <div class="flex-1">
+            <p class="font-semibold text-white light:text-gray-900">{{ $t('setup.banner.title') }}</p>
+            <p class="text-sm text-white/60 light:text-gray-600">{{ $t('setup.banner.text') }}</p>
+          </div>
+          <RouterLink to="/setup">
+            <Button size="sm" class="bg-emerald-600 hover:bg-emerald-700 text-white">{{ $t('setup.banner.button') }}<ChevronRight class="h-4 w-4 ml-1" /></Button>
+          </RouterLink>
+        </div>
         <Tabs default-value="general" class="w-full">
           <TabsList class="grid w-full grid-cols-3 mb-6 bg-white/[0.04] border border-white/[0.08] light:bg-gray-100 light:border-gray-200">
             <TabsTrigger value="general" class="data-[state=active]:bg-white/[0.08] data-[state=active]:text-white text-white/50 light:data-[state=active]:bg-white light:data-[state=active]:text-gray-900 light:text-gray-500">

@@ -11,6 +11,7 @@ import { Separator } from '@/components/ui/separator'
 import { toast } from 'vue-sonner'
 import { MessageSquare, Loader2 } from 'lucide-vue-next'
 import { brand } from '@/lib/brand'
+import { getSignupConfig, shouldOpenSetup, apiErrorType, resendSignupCode, PENDING_EMAIL_KEY } from '@/lib/signup'
 
 const { t } = useI18n()
 
@@ -27,6 +28,8 @@ const email = ref('')
 const password = ref('')
 const isLoading = ref(false)
 const ssoProviders = ref<SSOProvider[]>([])
+// When public sign-up is open, "Sign up" leads to it instead of the invite-only page.
+const signupOpen = ref(false)
 
 // SSO provider icons (using simple SVG paths)
 const providerIcons: Record<string, string> = {
@@ -55,6 +58,8 @@ onMounted(async () => {
     router.replace({ query: { ...route.query, sso_error: undefined } })
   }
 
+  getSignupConfig().then(c => { signupOpen.value = c.enabled })
+
   // Fetch enabled SSO providers
   try {
     const response = await api.get('/auth/sso/providers')
@@ -76,9 +81,26 @@ const handleLogin = async () => {
     await authStore.login(email.value, password.value)
     toast.success(t('auth.loginSuccess'))
 
+    // A company that signed up by itself and hasn't finished setting up
+    // starts on the setup wizard.
+    if (await shouldOpenSetup(authStore.hasPermission('organizations', 'write'))) {
+      router.push('/setup')
+      return
+    }
     const redirect = route.query.redirect as string
     router.push(redirect || '/')
   } catch (error: any) {
+    // Signed up but never typed the emailed code: send a fresh one and ask for it.
+    if (apiErrorType(error) === 'SignupPending') {
+      const addr = error.response?.data?.data?.email || email.value
+      sessionStorage.setItem(PENDING_EMAIL_KEY, addr)
+      resendSignupCode(addr, localStorage.getItem('locale') === 'ar' ? 'ar' : 'en')
+        .then(() => sessionStorage.setItem(PENDING_EMAIL_KEY + '_sent', String(Date.now())))
+        .catch(() => undefined)
+      toast.info(error.response?.data?.message)
+      router.push({ name: 'verify', query: { email: addr } })
+      return
+    }
     const message = error.response?.data?.message || t('auth.invalidCredentials')
     toast.error(message)
   } finally {
@@ -166,7 +188,7 @@ const initiateSSO = (provider: string) => {
       <div class="px-8 pb-8">
         <p class="text-sm text-center text-white/40 light:text-gray-500">
           {{ $t('auth.noAccount') }}
-          <RouterLink to="/register" class="text-emerald-400 light:text-emerald-600 hover:underline">
+          <RouterLink :to="signupOpen ? '/signup' : '/register'" class="text-emerald-400 light:text-emerald-600 hover:underline" data-testid="login-signup-link">
             {{ $t('auth.signUp') }}
           </RouterLink>
         </p>
