@@ -55,9 +55,10 @@ func TestApp_WebhookHandler_SharedServerWithoutSecretRefuses(t *testing.T) {
 	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, body, signWebhook(body, "tenant-secret")))
 }
 
-// On a one-company server, a number without its own secret is checked with the
-// server's secret when one is set.
-func TestApp_WebhookHandler_ServerSecretCoversAccountsWithout(t *testing.T) {
+// On a one-company server, a number without its own secret is not checked
+// with the server's secret (it may belong to another Meta app); a number with
+// its own secret is checked with it.
+func TestApp_WebhookHandler_OneCompanyServerKeepsAccountSecrets(t *testing.T) {
 	app := newAppForWebhook(t, "")
 	app.Config.WhatsApp.AppSecret = "server-secret"
 	org := testutil.CreateTestOrganization(t, app.DB)
@@ -67,12 +68,11 @@ func TestApp_WebhookHandler_ServerSecretCoversAccountsWithout(t *testing.T) {
 	createWebhookTestAccount(t, app, org.ID, ownPhone, "biz-"+ownPhone, "own-secret")
 
 	body := makeMessagesPayload(phone)
-	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, body, ""))
-	assert.Equal(t, fasthttp.StatusOK, postWebhook(t, app, body, signWebhook(body, "server-secret")))
+	assert.Equal(t, fasthttp.StatusOK, postWebhook(t, app, body, signWebhook(body, "another-apps-secret")))
 
-	// An account's own secret still works as before.
 	own := makeMessagesPayload(ownPhone)
 	assert.Equal(t, fasthttp.StatusOK, postWebhook(t, app, own, signWebhook(own, "own-secret")))
+	assert.Equal(t, fasthttp.StatusForbidden, postWebhook(t, app, own, signWebhook(own, "server-secret")))
 }
 
 // Accepting a refused event can't bring in changes for another company's WABA.

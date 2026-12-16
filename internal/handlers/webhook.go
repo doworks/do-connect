@@ -638,13 +638,13 @@ func (a *App) checkWebhookSignature(body, signature []byte, payload *WebhookPayl
 		for _, change := range entry.Changes {
 			phoneNumberID := change.Value.Metadata.PhoneNumberID
 			accounts := a.webhookAccounts(entry.ID, phoneNumberID)
+			// On a one-company server an account is checked with its own secret
+			// only, as before: the server's secret may belong to another Meta app,
+			// and using it here would refuse that account's real messages.
 			var secrets []string
 			for _, account := range accounts {
-				switch {
-				case account.AppSecret != "":
+				if account.AppSecret != "" {
 					secrets = append(secrets, account.AppSecret)
-				case platformSecret != "":
-					secrets = append(secrets, platformSecret)
 				}
 			}
 			if len(secrets) == 0 {
