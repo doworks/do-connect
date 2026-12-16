@@ -69,7 +69,8 @@ func (w *Worker) Run(ctx context.Context) error {
 func (w *Worker) HandleRecipientJob(ctx context.Context, job *queue.RecipientJob) error {
 	// Check if campaign is still active before sending
 	var campaign models.BulkMessageCampaign
-	if err := w.DB.Where("id = ?", job.CampaignID).Preload("Template").First(&campaign).Error; err != nil {
+	if err := w.DB.Where("id = ? AND organization_id = ?", job.CampaignID, job.OrganizationID).
+		Preload("Template", "organization_id = ?", job.OrganizationID).First(&campaign).Error; err != nil {
 		w.Log.Error("Failed to load campaign", "error", err, "campaign_id", job.CampaignID)
 		return fmt.Errorf("failed to load campaign: %w", err)
 	}
@@ -78,6 +79,13 @@ func (w *Worker) HandleRecipientJob(ctx context.Context, job *queue.RecipientJob
 	if campaign.Status == models.CampaignStatusPaused || campaign.Status == models.CampaignStatusCancelled {
 		w.Log.Info("Campaign not active, skipping recipient", "campaign_id", job.CampaignID, "status", campaign.Status, "recipient_id", job.RecipientID)
 		return nil // Not an error, just skip
+	}
+
+	if campaign.Template == nil {
+		w.Log.Error("Campaign template not found", "campaign_id", job.CampaignID, "template_id", campaign.TemplateID)
+		w.updateRecipientStatus(job.RecipientID, models.MessageStatusFailed, "", "Template not found")
+		w.incrementCampaignCount(job.CampaignID, "failed_count")
+		return nil // Don't retry, mark as failed
 	}
 
 	// Get WhatsApp account

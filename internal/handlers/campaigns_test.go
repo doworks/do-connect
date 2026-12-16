@@ -940,3 +940,26 @@ func TestApp_Campaign_CrossOrgIsolation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(req))
 }
+
+func TestApp_UpdateCampaign_AnotherOrganizationsTemplate(t *testing.T) {
+	app := newTestApp(t, withQueue(testutil.NewMockQueue()))
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := testutil.CreateTestUser(t, app.DB, org.ID)
+	account := testutil.CreateTestWhatsAppAccount(t, app.DB, org.ID)
+	template := testutil.CreateTestTemplate(t, app.DB, org.ID, account.Name)
+	campaign := createTestCampaign(t, app, org.ID, template.ID, user.ID, account.Name, models.CampaignStatusDraft)
+
+	other := testutil.CreateTestOrganization(t, app.DB)
+	otherAccount := testutil.CreateTestWhatsAppAccount(t, app.DB, other.ID)
+	foreign := testutil.CreateTestTemplate(t, app.DB, other.ID, otherAccount.Name)
+
+	req := testutil.NewJSONRequest(t, map[string]any{"name": "Renamed", "template_id": foreign.ID.String()})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	testutil.SetPathParam(req, "id", campaign.ID.String())
+	require.NoError(t, app.UpdateCampaign(req))
+	assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(req))
+
+	var saved models.BulkMessageCampaign
+	require.NoError(t, app.DB.First(&saved, campaign.ID).Error)
+	assert.Equal(t, template.ID, saved.TemplateID)
+}
