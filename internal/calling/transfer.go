@@ -1281,7 +1281,7 @@ func (m *Manager) fireTransferCallback(session *CallSession, hook *TransferHTTPC
 		if method == "" {
 			method = "POST"
 		}
-		result, err := executeHTTPCallback(url, method, headers, body, 10*time.Second)
+		result, err := m.sendHTTPCallback(url, method, headers, body, 10*time.Second)
 		if err != nil {
 			m.log.Error("Transfer callback failed", "error", err, "call_id", session.ID, "hook_url", url)
 		} else {

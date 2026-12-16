@@ -231,6 +231,7 @@ func runServer(args []string) {
 
 	// Initialize CallManager (per-org calling_enabled DB setting controls access)
 	app.CallManager = calling.NewManager(&cfg.Calling, s3Client, db, rdb, waClient, wsHub, assigner, lo)
+	app.CallManager.SetHTTPClient(httpClient)
 	app.S3Client = s3Client
 	lo.Info("Call manager initialized")
 

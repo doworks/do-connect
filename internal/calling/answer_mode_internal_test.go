@@ -165,11 +165,11 @@ func TestIncomingCallSettings(t *testing.T) {
 
 	t.Run("calls are answered straight away unless the clinic chooses otherwise", func(t *testing.T) {
 		s := orgCallingSettings{IncomingCallMode: IncomingAnswer, RingNoAnswer: NoAnswerHold}
-		m.applyOrgOverrides(&s, map[string]any{})
+		m.applyOrgOverrides(&s, uuid.Nil, map[string]any{})
 		assert.Equal(t, IncomingAnswer, s.IncomingCallMode)
 		assert.Equal(t, NoAnswerHold, s.RingNoAnswer)
 
-		m.applyOrgOverrides(&s, map[string]any{"incoming_call_mode": "ring", "ring_no_answer": "missed", "waiting_sound": "music"})
+		m.applyOrgOverrides(&s, uuid.Nil, map[string]any{"incoming_call_mode": "ring", "ring_no_answer": "missed", "waiting_sound": "music"})
 		assert.Equal(t, IncomingRing, s.IncomingCallMode)
 		assert.Equal(t, NoAnswerMissed, s.RingNoAnswer)
 		assert.Equal(t, WaitingMusic, s.WaitingSound)
@@ -177,7 +177,7 @@ func TestIncomingCallSettings(t *testing.T) {
 
 	t.Run("unknown values are ignored", func(t *testing.T) {
 		s := orgCallingSettings{IncomingCallMode: IncomingAnswer, RingNoAnswer: NoAnswerHold}
-		m.applyOrgOverrides(&s, map[string]any{"incoming_call_mode": "voicemail", "ring_no_answer": "", "waiting_sound": "jazz"})
+		m.applyOrgOverrides(&s, uuid.Nil, map[string]any{"incoming_call_mode": "voicemail", "ring_no_answer": "", "waiting_sound": "jazz"})
 		assert.Equal(t, IncomingAnswer, s.IncomingCallMode)
 		assert.Equal(t, NoAnswerHold, s.RingNoAnswer)
 		assert.Empty(t, s.WaitingSound)

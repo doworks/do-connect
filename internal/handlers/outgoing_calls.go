@@ -76,7 +76,7 @@ func (a *App) InitiateOutgoingCall(r *fastglue.Request) error {
 
 // HangupOutgoingCall handles POST /api/calls/outgoing/{id}/hangup
 func (a *App) HangupOutgoingCall(r *fastglue.Request) error {
-	_, userID, err := a.requireAuth(r, models.ResourceOutgoingCalls, models.ActionWrite)
+	orgID, userID, err := a.requireAuth(r, models.ResourceOutgoingCalls, models.ActionWrite)
 	if err != nil {
 		return nil
 	}
@@ -90,13 +90,18 @@ func (a *App) HangupOutgoingCall(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "Calling is not enabled", nil, "")
 	}
 
+	// Only this organisation's calls
+	if _, err := findByIDAndOrg[models.CallLog](a.DB, r, callLogID, orgID, "Call"); err != nil {
+		return nil
+	}
+
 	if err := a.CallManager.HangupOutgoingCall(callLogID, userID); err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
 	// Mark the call as disconnected by agent
 	a.DB.Model(&models.CallLog{}).
-		Where("id = ?", callLogID).
+		Where("id = ? AND organization_id = ?", callLogID, orgID).
 		Update("disconnected_by", models.DisconnectedByAgent)
 
 	return r.SendEnvelope(map[string]string{"status": "ok"})

@@ -416,7 +416,7 @@ func (m *Manager) executeHTTPCallback(session *CallSession, node *IVRNode, ctx *
 	url = interpolateTemplate(url, ctx.Variables)
 	body := interpolateTemplate(bodyTemplate, ctx.Variables)
 
-	result, err := executeHTTPCallback(url, method, headers, body, time.Duration(timeoutSecs)*time.Second)
+	result, err := m.sendHTTPCallback(url, method, headers, body, time.Duration(timeoutSecs)*time.Second)
 	if err != nil {
 		m.log.Error("HTTP callback failed", "error", err, "call_id", session.ID, "url", url)
 		return "http:non2xx"
@@ -507,7 +507,7 @@ func (m *Manager) executeGotoFlow(session *CallSession, node *IVRNode, ctx *IVRC
 		return
 	}
 
-	targetFlowPtr := m.getIVRFlowCached(targetFlowID)
+	targetFlowPtr := m.getIVRFlowCached(session.OrganizationID, targetFlowID)
 	if targetFlowPtr == nil {
 		m.log.Error("Failed to load goto_flow target", "call_id", session.ID, "flow_id", flowID)
 		m.saveIVRPath(session, ctx.Path)
