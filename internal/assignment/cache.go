@@ -16,6 +16,7 @@ const (
 
 // TeamConfig holds the cached team metadata used for assignment decisions.
 type TeamConfig struct {
+	OrganizationID      uuid.UUID                 `json:"organization_id"`
 	Strategy            models.AssignmentStrategy `json:"strategy"`
 	PerAgentTimeoutSecs int                       `json:"per_agent_timeout_secs"`
 	MemberIDs           []uuid.UUID               `json:"member_ids"` // agent-role members only
@@ -30,7 +31,8 @@ func (a *Assigner) GetTeamConfig(teamID uuid.UUID) *TeamConfig {
 	cached, err := a.redis.Get(ctx, key).Result()
 	if err == nil && cached != "" {
 		var cfg TeamConfig
-		if err := json.Unmarshal([]byte(cached), &cfg); err == nil {
+		// Entries cached before the organisation was kept are read again.
+		if err := json.Unmarshal([]byte(cached), &cfg); err == nil && cfg.OrganizationID != uuid.Nil {
 			return &cfg
 		}
 	}
@@ -50,6 +52,7 @@ func (a *Assigner) GetTeamConfig(teamID uuid.UUID) *TeamConfig {
 		Pluck("user_id", &memberIDs)
 
 	cfg := &TeamConfig{
+		OrganizationID:      team.OrganizationID,
 		Strategy:            team.AssignmentStrategy,
 		PerAgentTimeoutSecs: team.PerAgentTimeoutSecs,
 		MemberIDs:           memberIDs,

@@ -38,6 +38,10 @@ func (a *Assigner) AssignToTeam(teamID, orgID uuid.UUID, excludeAgentIDs []uuid.
 	if cfg == nil {
 		return nil
 	}
+	if cfg.OrganizationID != orgID {
+		a.log.Warn("Team belongs to another organization, not assigning", "team_id", teamID, "org_id", orgID)
+		return nil
+	}
 
 	switch cfg.Strategy {
 	case models.AssignmentStrategyRoundRobin:

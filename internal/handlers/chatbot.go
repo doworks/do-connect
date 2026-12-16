@@ -901,6 +901,9 @@ func (a *App) CreateChatbotFlow(r *fastglue.Request) error {
 	if req.Name == "" {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Name is required", nil, "")
 	}
+	if err := a.checkFlowTransferTeams(orgID, req.Graph); err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "A transfer step names a team that isn't in this organization", nil, "")
+	}
 
 	flow := models.ChatbotFlow{
 		BaseModel:         models.BaseModel{ID: uuid.New()},
@@ -1027,6 +1030,9 @@ func (a *App) UpdateChatbotFlow(r *fastglue.Request) error {
 		flow.PanelConfig = models.JSONB(req.PanelConfig)
 	}
 	if req.Graph != nil {
+		if err := a.checkFlowTransferTeams(orgID, req.Graph); err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "A transfer step names a team that isn't in this organization", nil, "")
+		}
 		flow.Graph = models.JSONB(req.Graph)
 	}
 	if req.Enabled != nil {
