@@ -357,9 +357,9 @@ func (CustomAction) TableName() string {
 // WhatsAppAccount represents a WhatsApp Business Account
 type WhatsAppAccount struct {
 	BaseModel
-	OrganizationID     uuid.UUID `gorm:"type:uuid;index;not null" json:"organization_id"`
-	Name               string    `gorm:"size:100;uniqueIndex:idx_wa_org_name;not null" json:"name"` // Unique per org, used as reference
-	AppID              string    `gorm:"size:100" json:"app_id"`                                    // Meta App ID
+	OrganizationID     uuid.UUID `gorm:"type:uuid;index;uniqueIndex:idx_whatsapp_accounts_org_name,priority:1;not null" json:"organization_id"`
+	Name               string    `gorm:"size:100;uniqueIndex:idx_whatsapp_accounts_org_name,priority:2;not null" json:"name"` // Unique per org, used as reference
+	AppID              string    `gorm:"size:100" json:"app_id"`                                                              // Meta App ID
 	PhoneID            string    `gorm:"size:100;not null" json:"phone_id"`
 	BusinessID         string    `gorm:"size:100;not null" json:"business_id"`
 	AccessToken        string    `gorm:"type:text;not null" json:"-"` // encrypted
@@ -389,6 +389,11 @@ type WhatsAppAccount struct {
 func (WhatsAppAccount) TableName() string {
 	return "whatsapp_accounts"
 }
+
+// ReleasedPhoneIDSQL renames a deleted account's phone_id so the number is free
+// for its owner to add again. phone_id is unique on the whole server, deleted
+// rows included; the row itself and its history stay.
+const ReleasedPhoneIDSQL = "left('released:' || id::text || ':' || phone_id, 100)"
 
 // ToWAAccount converts the model to the whatsapp client's Account type.
 func (a *WhatsAppAccount) ToWAAccount() *whatsapp.Account {

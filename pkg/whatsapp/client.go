@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/zerodha/logf"
@@ -787,4 +788,52 @@ func (c *Client) GetWABAPhoneNumbers(ctx context.Context, wabaID, accessToken st
 	}
 
 	return &resp, nil
+}
+
+// phoneNumberIDPage is one page of a WABA's phone number IDs.
+type phoneNumberIDPage struct {
+	Data []struct {
+		ID string `json:"id"`
+	} `json:"data"`
+	Paging struct {
+		Cursors struct {
+			After string `json:"after"`
+		} `json:"cursors"`
+		Next string `json:"next"`
+	} `json:"paging"`
+}
+
+// VerifyPhoneOwnership checks with Meta that the access token can see the phone
+// number and that the number belongs to the WhatsApp Business Account. Any Meta
+// error is returned, so a caller can refuse a number nobody has shown is theirs.
+func (c *Client) VerifyPhoneOwnership(ctx context.Context, phoneID, wabaID, accessToken, apiVersion string) (*PhoneNumberInfo, error) {
+	if phoneID == "" || wabaID == "" {
+		return nil, fmt.Errorf("phone number ID and WhatsApp Business Account ID are required")
+	}
+	info, err := c.GetPhoneNumberInfo(ctx, phoneID, accessToken, apiVersion)
+	if err != nil {
+		return nil, err
+	}
+
+	after := ""
+	for page := 0; page < 20; page++ {
+		pageURL := fmt.Sprintf("%s/%s/%s/phone_numbers?fields=id&limit=100", c.getBaseURL(), apiVersion, url.PathEscape(wabaID))
+		if after != "" {
+			pageURL += "&after=" + url.QueryEscape(after)
+		}
+		resp, err := doJSON[phoneNumberIDPage](ctx, c, http.MethodGet, pageURL, nil, accessToken)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list the phone numbers of WhatsApp Business Account %s: %w", wabaID, err)
+		}
+		for _, p := range resp.Data {
+			if p.ID == phoneID {
+				return info, nil
+			}
+		}
+		if resp.Paging.Next == "" || resp.Paging.Cursors.After == "" {
+			break
+		}
+		after = resp.Paging.Cursors.After
+	}
+	return nil, fmt.Errorf("phone number ID %s is not in WhatsApp Business Account %s", phoneID, wabaID)
 }

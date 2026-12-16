@@ -29,7 +29,7 @@ const (
 	settingsCachePrefix        = "chatbot:settings:"
 	flowsCachePrefix           = "chatbot:flows:"
 	keywordRulesCachePrefix    = "chatbot:keywords:"
-	whatsappAccountCachePrefix = "whatsapp:account:"
+	whatsappAccountCachePrefix = "whatsapp:account:v2:" // v2: ignore entries cached before one account per number
 	webhooksCachePrefix        = "webhooks:"
 	slaSettingsCacheKey        = "chatbot:sla_enabled_settings"
 	aiContextsCachePrefix      = "chatbot:ai_contexts:"
@@ -229,9 +229,13 @@ func (a *App) getWhatsAppAccountCached(phoneID string) (*models.WhatsAppAccount,
 		}
 	}
 
-	// Cache miss - fetch from database
+	// Cache miss - fetch from database. A number belongs to one account; on
+	// servers that still have an old duplicate, the oldest account keeps it.
 	var account models.WhatsAppAccount
-	if err := a.DB.Where("phone_id = ?", phoneID).First(&account).Error; err != nil {
+	if phoneID == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if err := a.DB.Where("phone_id = ?", phoneID).Order("created_at ASC, id ASC").First(&account).Error; err != nil {
 		return nil, err
 	}
 
