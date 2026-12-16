@@ -3,6 +3,7 @@ package handlers_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/handlers"
@@ -11,12 +12,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
+	"github.com/zerodha/fastglue"
 	"gorm.io/gorm"
 )
 
 func chatRWRole(t *testing.T, db *gorm.DB, orgID uuid.UUID) *models.CustomRole {
 	t.Helper()
 	return testutil.CreateTestRoleWithKeys(t, db, orgID, "chat-rw", []string{"chat:read", "chat:write"})
+}
+
+func assignContact(t *testing.T, db *gorm.DB, contactID, userID uuid.UUID) {
+	t.Helper()
+	require.NoError(t, db.Model(&models.Contact{}).Where("id = ?", contactID).Update("assigned_user_id", userID).Error)
 }
 
 // --- ListConversationNotes ---
@@ -27,6 +34,7 @@ func TestApp_ListConversationNotes_Success(t *testing.T) {
 	role := chatRWRole(t, app.DB, org.ID)
 	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
 	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+	assignContact(t, app.DB, contact.ID, user.ID) // chat-only staff see the chats assigned to them
 
 	for i := range 3 {
 		require.NoError(t, app.DB.Create(&models.ConversationNote{
@@ -114,6 +122,7 @@ func TestApp_CreateConversationNote_Success(t *testing.T) {
 	role := chatRWRole(t, app.DB, org.ID)
 	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
 	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+	assignContact(t, app.DB, contact.ID, user.ID) // chat-only staff see the chats assigned to them
 
 	req := testutil.NewJSONRequest(t, map[string]any{"content": "follow up tomorrow"})
 	testutil.SetAuthContext(req, org.ID, user.ID)
@@ -142,6 +151,7 @@ func TestApp_CreateConversationNote_EmptyContentRejected(t *testing.T) {
 	role := chatRWRole(t, app.DB, org.ID)
 	user := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
 	contact := testutil.CreateTestContact(t, app.DB, org.ID)
+	assignContact(t, app.DB, contact.ID, user.ID) // chat-only staff see the chats assigned to them
 
 	req := testutil.NewJSONRequest(t, map[string]any{"content": ""})
 	testutil.SetAuthContext(req, org.ID, user.ID)
@@ -325,4 +335,65 @@ func TestApp_DeleteConversationNote_CrossOrgIsolation(t *testing.T) {
 	var stillExists int64
 	app.DB.Model(&models.ConversationNote{}).Where("id = ?", note.ID).Count(&stillExists)
 	assert.Equal(t, int64(1), stillExists)
+}
+
+func TestApp_ConversationNotes_OnlyChatsTheUserMaySee(t *testing.T) {
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	role := chatRWRole(t, app.DB, org.ID)
+	agent := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&role.ID))
+	unassigned := testutil.CreateTestContact(t, app.DB, org.ID)
+	other := testutil.CreateTestOrganization(t, app.DB)
+	elsewhere := testutil.CreateTestContact(t, app.DB, other.ID)
+	admin := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&testutil.CreateAdminRole(t, app.DB, org.ID).ID))
+
+	note := &models.ConversationNote{
+		BaseModel: models.BaseModel{ID: uuid.New()}, OrganizationID: org.ID,
+		ContactID: unassigned.ID, CreatedByID: admin.ID, Content: "private",
+	}
+	require.NoError(t, app.DB.Create(note).Error)
+
+	list := func(userID, contactID uuid.UUID, before string) *fastglue.Request {
+		req := testutil.NewGETRequest(t)
+		testutil.SetAuthContext(req, org.ID, userID)
+		testutil.SetPathParam(req, "id", contactID.String())
+		if before != "" {
+			testutil.SetQueryParam(req, "before", before)
+		}
+		require.NoError(t, app.ListConversationNotes(req))
+		return req
+	}
+	create := func(userID, contactID uuid.UUID) *fastglue.Request {
+		req := testutil.NewJSONRequest(t, map[string]any{"content": "hello"})
+		testutil.SetAuthContext(req, org.ID, userID)
+		testutil.SetPathParam(req, "id", contactID.String())
+		require.NoError(t, app.CreateConversationNote(req))
+		return req
+	}
+
+	assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(list(agent.ID, unassigned.ID, "")), "not assigned to the agent")
+	assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(create(agent.ID, unassigned.ID)))
+	assert.Equal(t, fasthttp.StatusNotFound, testutil.GetResponseStatusCode(create(admin.ID, elsewhere.ID)), "another organization's contact")
+	var count int64
+	app.DB.Model(&models.ConversationNote{}).Where("contact_id = ?", elsewhere.ID).Count(&count)
+	assert.Zero(t, count)
+
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(list(admin.ID, unassigned.ID, "")), "contacts:read sees every chat")
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(create(admin.ID, unassigned.ID)))
+
+	// A cursor from another organization is ignored, not used.
+	otherNote := &models.ConversationNote{
+		BaseModel: models.BaseModel{ID: uuid.New()}, OrganizationID: other.ID,
+		ContactID: elsewhere.ID, CreatedByID: admin.ID, Content: "x",
+	}
+	require.NoError(t, app.DB.Create(otherNote).Error)
+	require.NoError(t, app.DB.Model(otherNote).Update("created_at", note.CreatedAt.Add(-time.Hour)).Error)
+	req := list(admin.ID, unassigned.ID, otherNote.ID.String())
+	var resp struct {
+		Data struct {
+			Notes []handlers.ConversationNoteResponse `json:"notes"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &resp))
+	assert.Len(t, resp.Data.Notes, 2)
 }

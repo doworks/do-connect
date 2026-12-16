@@ -26,15 +26,30 @@ type ConversationNoteResponse struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// noteContactVisible answers 404 unless the contact is in the organization
+// and, for staff who only see their own chats, assigned to the user.
+func (a *App) noteContactVisible(r *fastglue.Request, contactID, userID, orgID uuid.UUID) bool {
+	var contact models.Contact
+	query := a.scopeAssignedContact(a.DB.Where("id = ? AND organization_id = ?", contactID, orgID), userID, orgID)
+	if err := query.Select("id").First(&contact).Error; err != nil {
+		_ = r.SendErrorEnvelope(fasthttp.StatusNotFound, "Contact not found", nil, "")
+		return false
+	}
+	return true
+}
+
 // ListConversationNotes returns paginated notes for a contact (latest at bottom).
 func (a *App) ListConversationNotes(r *fastglue.Request) error {
-	orgID, _, err := a.requireAuth(r, models.ResourceChat, models.ActionRead)
+	orgID, userID, err := a.requireAuth(r, models.ResourceChat, models.ActionRead)
 	if err != nil {
 		return nil
 	}
 
 	contactID, err := parsePathUUID(r, "id", "contact")
 	if err != nil {
+		return nil
+	}
+	if !a.noteContactVisible(r, contactID, userID, orgID) {
 		return nil
 	}
 
@@ -53,7 +68,7 @@ func (a *App) ListConversationNotes(r *fastglue.Request) error {
 		beforeID, err := uuid.Parse(beforeIDStr)
 		if err == nil {
 			var beforeNote models.ConversationNote
-			if err := a.DB.Where("id = ?", beforeID).First(&beforeNote).Error; err == nil {
+			if err := a.DB.Where("id = ? AND organization_id = ?", beforeID, orgID).First(&beforeNote).Error; err == nil {
 				query = query.Where("created_at < ?", beforeNote.CreatedAt)
 			}
 		}
@@ -96,6 +111,9 @@ func (a *App) CreateConversationNote(r *fastglue.Request) error {
 
 	contactID, err := parsePathUUID(r, "id", "contact")
 	if err != nil {
+		return nil
+	}
+	if !a.noteContactVisible(r, contactID, userID, orgID) {
 		return nil
 	}
 

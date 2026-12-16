@@ -180,7 +180,7 @@ func (a *App) ListContacts(r *fastglue.Request) error {
 	shouldMask := a.ShouldMaskPhoneNumbers(orgID)
 
 	unreadCounts := a.unreadCountsByContact(contacts)
-	ownerNames := a.assigneeNames(contacts)
+	ownerNames := a.assigneeNames(orgID, contacts)
 	contactIDs := make([]uuid.UUID, len(contacts))
 	for i := range contacts {
 		contactIDs[i] = contacts[i].ID
@@ -280,8 +280,9 @@ func unreadForDisplay(count int64, contact *models.Contact) int {
 	return int(count)
 }
 
-// assigneeNames returns the names of the staff who own a page of contacts.
-func (a *App) assigneeNames(contacts []models.Contact) map[uuid.UUID]string {
+// assigneeNames returns the names of the staff who own a page of contacts,
+// for people who are or were in the organization.
+func (a *App) assigneeNames(orgID uuid.UUID, contacts []models.Contact) map[uuid.UUID]string {
 	ids := make([]uuid.UUID, 0, len(contacts))
 	for i := range contacts {
 		if contacts[i].AssignedUserID != nil {
@@ -293,7 +294,9 @@ func (a *App) assigneeNames(contacts []models.Contact) map[uuid.UUID]string {
 		return names
 	}
 	var users []models.User
-	a.DB.Unscoped().Select("id", "full_name").Where("id IN ?", ids).Find(&users)
+	a.DB.Unscoped().Select("id", "full_name").Where("id IN ?", ids).
+		Where("organization_id = ? OR id IN (SELECT user_id FROM user_organizations WHERE organization_id = ?)", orgID, orgID).
+		Find(&users)
 	for i := range users {
 		names[users[i].ID] = users[i].FullName
 	}
@@ -492,7 +495,7 @@ func (a *App) GetMessages(r *fastglue.Request) error {
 		if err == nil {
 			// Get the created_at of the before_id message
 			var beforeMsg models.Message
-			if err := a.DB.Where("id = ?", beforeID).First(&beforeMsg).Error; err == nil {
+			if err := a.DB.Where("id = ? AND organization_id = ?", beforeID, orgID).First(&beforeMsg).Error; err == nil {
 				msgQuery = msgQuery.Where("created_at < ?", beforeMsg.CreatedAt)
 			}
 		}
@@ -1903,6 +1906,6 @@ func (a *App) buildContactResponse(contact *models.Contact, orgID uuid.UUID) Con
 		CreatedAt:          contact.CreatedAt,
 		UpdatedAt:          contact.UpdatedAt,
 	}
-	applyWorklistFields(&response, contact, a.assigneeNames([]models.Contact{*contact}))
+	applyWorklistFields(&response, contact, a.assigneeNames(orgID, []models.Contact{*contact}))
 	return response
 }

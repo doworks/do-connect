@@ -527,6 +527,13 @@ func (a *App) ImportData(r *fastglue.Request) error {
 			continue
 		}
 
+		// An owner must be someone in the organization.
+		if owner, ok := recordMap["assigned_user_id"].(*uuid.UUID); ok && owner != nil && !a.isOrgMember(orgID, *owner) {
+			errors++
+			errorMessages = append(errorMessages, fmt.Sprintf("Row %d: assigned_user_id - no such user in this organization", rowNum))
+			continue
+		}
+
 		// Check for required fields
 		for _, reqCol := range config.RequiredColumns {
 			if _, ok := recordMap[reqCol]; !ok {
