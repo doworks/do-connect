@@ -71,6 +71,13 @@ func signClinicRequest(secret string, timestamp int64, body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// clinicOn reports whether the patient panel is on for an organisation: the
+// clinic system is set up and, per [clinic] allowed_org_ids, belongs to it.
+// Anything else answers 404, as if there were no clinic system.
+func (a *App) clinicOn(orgID uuid.UUID) bool {
+	return a.Config != nil && a.Config.Clinic.EnabledFor(orgID.String(), a.Config.Cloud.Shared)
+}
+
 // ClinicProxy forwards one panel request to the clinic system.
 func (a *App) ClinicProxy(r *fastglue.Request) error {
 	cfg := a.Config.Clinic
@@ -80,6 +87,9 @@ func (a *App) ClinicProxy(r *fastglue.Request) error {
 	orgID, userID, err := a.requireAuth(r, models.ResourceContacts, models.ActionRead)
 	if err != nil {
 		return nil
+	}
+	if !a.clinicOn(orgID) {
+		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "The patient panel isn't set up", nil, "")
 	}
 	if viaKey, _ := r.RequestCtx.UserValue(middleware.ContextKeyViaAPIKey).(bool); viaKey {
 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "The patient panel is for signed-in staff", nil, "")

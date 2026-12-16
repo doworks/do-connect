@@ -1123,3 +1123,36 @@ func TestReplaceTemplateContent_NoParams(t *testing.T) {
 
 	assert.Equal(t, "Hello, your order is ready!", result)
 }
+
+func TestWorker_HandleRecipientJob_TemplateFromAnotherOrganizationIsNotSent(t *testing.T) {
+	w := testWorker(t)
+	org, _, _, campaign, recipient := createTestCampaignData(t, w)
+	_, _, foreign, _ := createMinimalCampaignData(t, w, models.CampaignStatusDraft)
+	require.NoError(t, w.DB.Model(&models.BulkMessageCampaign{}).Where("id = ?", campaign.ID).Update("template_id", foreign.ID).Error)
+
+	var sends int
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		sends++
+		_ = json.NewEncoder(rw).Encode(map[string]any{"messages": []map[string]any{{"id": "wamid.x"}}})
+	}))
+	defer server.Close()
+	w.WhatsApp = whatsapp.NewWithBaseURL(w.Log, server.URL)
+
+	job := &queue.RecipientJob{
+		CampaignID:     campaign.ID,
+		RecipientID:    recipient.ID,
+		OrganizationID: org.ID,
+		PhoneNumber:    recipient.PhoneNumber,
+		RecipientName:  recipient.RecipientName,
+	}
+	require.NoError(t, w.HandleRecipientJob(context.Background(), job))
+	assert.Zero(t, sends)
+	var updated models.BulkMessageRecipient
+	require.NoError(t, w.DB.First(&updated, recipient.ID).Error)
+	assert.Equal(t, models.MessageStatusFailed, updated.Status)
+	assert.Equal(t, "Template not found", updated.ErrorMessage)
+
+	// A job naming another organization doesn't load the campaign at all.
+	job.OrganizationID = uuid.New()
+	require.Error(t, w.HandleRecipientJob(context.Background(), job))
+}

@@ -1316,6 +1316,14 @@ func (a *App) createTransferFromKeyword(account *models.WhatsAppAccount, contact
 
 // createTransferToTeam creates an agent transfer to a specific team with appropriate assignment
 func (a *App) createTransferToTeam(account *models.WhatsAppAccount, contact *models.Contact, teamID uuid.UUID, notes string, source models.TransferSource) {
+	var teams int64
+	// Unscoped: a deleted team of its own behaves as before; only other organizations' teams are refused.
+	a.DB.Unscoped().Model(&models.Team{}).Where("id = ? AND organization_id = ?", teamID, account.OrganizationID).Count(&teams)
+	if teams == 0 {
+		a.Log.Warn("Transfer names a team outside the organization, using the general queue", "contact_id", contact.ID, "team_id", teamID)
+		a.createTransferToQueue(account, contact, source)
+		return
+	}
 	if a.hasActiveAgentTransfer(account.OrganizationID, contact.ID) {
 		a.Log.Debug("Contact already has active transfer, skipping team transfer", "contact_id", contact.ID, "team_id", teamID)
 		return

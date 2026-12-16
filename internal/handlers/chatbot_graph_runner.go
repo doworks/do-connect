@@ -739,6 +739,35 @@ func (a *App) execChatTransfer(node *ChatNode, ctx *chatNodeCtx) (nodeOutcome, e
 	return nodeOutcome{yield: true}, nil
 }
 
+// errFlowTeamNotInOrg is the answer when a saved flow's transfer step names
+// a team from somewhere else.
+var errFlowTeamNotInOrg = errors.New("a transfer step names a team that isn't in this organization")
+
+// checkFlowTransferTeams makes sure every transfer step in a flow graph names
+// one of the organization's teams (or the general queue).
+func (a *App) checkFlowTransferTeams(orgID uuid.UUID, graph map[string]any) error {
+	nodes, _ := graph["nodes"].([]any)
+	for _, raw := range nodes {
+		node, _ := raw.(map[string]any)
+		if node == nil || node["type"] != string(ChatNodeTransfer) {
+			continue
+		}
+		config, _ := node["config"].(map[string]any)
+		teamIDStr, _ := config["team_id"].(string)
+		teamID, err := uuid.Parse(teamIDStr)
+		if err != nil {
+			continue // empty, "_general" or not an ID: the general queue
+		}
+		var teams int64
+		// Unscoped: a deleted team of its own behaves as before; only other organizations' teams are refused.
+		a.DB.Unscoped().Model(&models.Team{}).Where("id = ? AND organization_id = ?", teamID, orgID).Count(&teams)
+		if teams == 0 {
+			return errFlowTeamNotInOrg
+		}
+	}
+	return nil
+}
+
 // execChatWebhook fires a best-effort HTTP request. Unlike api_call, the
 // response is discarded — success, non-2xx, and network errors all
 // advance via the "default" edge. Use api_call when the flow needs to
@@ -889,7 +918,7 @@ func (a *App) execChatWhatsAppFlow(node *ChatNode, ctx *chatNodeCtx) (nodeOutcom
 	// existing WhatsAppFlow rows continue to work.
 	firstScreen := ""
 	var waFlow models.WhatsAppFlow
-	if err := a.DB.Where("meta_flow_id = ?", flowID).First(&waFlow).Error; err == nil {
+	if err := a.DB.Where("meta_flow_id = ? AND organization_id = ?", flowID, ctx.account.OrganizationID).First(&waFlow).Error; err == nil {
 		if len(waFlow.Screens) > 0 {
 			if screenMap, ok := waFlow.Screens[0].(map[string]any); ok {
 				if id, ok := screenMap["id"].(string); ok {

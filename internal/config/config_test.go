@@ -199,3 +199,43 @@ func TestLoad_EnvMapsMultiWordKeys(t *testing.T) {
 	assert.Equal(t, "admin@example.com", cfg.DefaultAdmin.Email)
 	assert.Equal(t, "db.internal", cfg.Database.Host)
 }
+
+func TestClinicEnabledFor(t *testing.T) {
+	const orgA = "11111111-1111-1111-1111-111111111111"
+	const orgB = "22222222-2222-2222-2222-222222222222"
+	on := config.ClinicConfig{URL: "https://clinic.test", Method: "m", Secret: "0123456789abcdef0123456789abcdef"}
+
+	assert.True(t, on.EnabledFor(orgA, false), "one-company server without a list: every organisation, as before")
+	assert.False(t, on.EnabledFor(orgA, true), "shared server without a list: nobody")
+
+	listed := on
+	listed.AllowedOrgIDs = []string{orgA}
+	for _, shared := range []bool{false, true} {
+		assert.True(t, listed.EnabledFor(orgA, shared))
+		assert.False(t, listed.EnabledFor(orgB, shared))
+	}
+
+	fromEnv := on
+	fromEnv.AllowedOrgIDs = []string{" " + orgB + " , " + orgA}
+	assert.True(t, fromEnv.EnabledFor(orgA, true))
+	assert.True(t, fromEnv.EnabledFor(orgB, true))
+
+	off := listed
+	off.URL = ""
+	assert.False(t, off.EnabledFor(orgA, false), "not set up at all")
+}
+
+func TestLoad_ClinicAllowedOrgIDs(t *testing.T) {
+	cfg, err := config.Load(writeConfig(t, `
+[clinic]
+allowed_org_ids = ["11111111-1111-1111-1111-111111111111"]
+`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"11111111-1111-1111-1111-111111111111"}, cfg.Clinic.AllowedOrgIDs)
+
+	t.Setenv("WHATOMATE_CLINIC__ALLOWED_ORG_IDS", "11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222")
+	cfg, err = config.Load("")
+	require.NoError(t, err)
+	cfg.Clinic.URL, cfg.Clinic.Method, cfg.Clinic.Secret = "https://clinic.test", "m", "0123456789abcdef0123456789abcdef"
+	assert.True(t, cfg.Clinic.EnabledFor("22222222-2222-2222-2222-222222222222", true))
+}

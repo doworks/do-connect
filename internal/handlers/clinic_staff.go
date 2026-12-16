@@ -61,12 +61,17 @@ func (a *App) clinicStaff(args map[string]any) ([]ClinicStaff, int, string) {
 	return out.Users, fasthttp.StatusOK, ""
 }
 
-func (a *App) requireClinic(r *fastglue.Request) bool {
-	if a.Config == nil || !a.Config.Clinic.Enabled() {
-		_ = r.SendErrorEnvelope(fasthttp.StatusNotFound, "The patient panel isn't set up", nil, "")
-		return false
+// requireClinic answers 404 unless the patient panel is set up. With
+// orgID it must also be on for that organisation.
+func (a *App) requireClinic(r *fastglue.Request, orgID ...uuid.UUID) bool {
+	on := a.Config != nil && a.Config.Clinic.Enabled()
+	for _, id := range orgID {
+		on = on && a.clinicOn(id)
 	}
-	return true
+	if !on {
+		_ = r.SendErrorEnvelope(fasthttp.StatusNotFound, "The patient panel isn't set up", nil, "")
+	}
+	return on
 }
 
 // SearchClinicStaff lists clinic system staff logins to link a user to.
@@ -74,7 +79,8 @@ func (a *App) SearchClinicStaff(r *fastglue.Request) error {
 	if !a.requireClinic(r) {
 		return nil
 	}
-	if _, _, err := a.requireAuth(r, models.ResourceUsers, models.ActionWrite); err != nil {
+	orgID, _, err := a.requireAuth(r, models.ResourceUsers, models.ActionWrite)
+	if err != nil || !a.requireClinic(r, orgID) {
 		return nil
 	}
 	staff, status, message := a.clinicStaff(map[string]any{"query": strings.TrimSpace(string(r.RequestCtx.QueryArgs().Peek("search")))})
@@ -91,7 +97,7 @@ func (a *App) ListClinicLinks(r *fastglue.Request) error {
 		return nil
 	}
 	orgID, _, err := a.requireAuth(r, models.ResourceUsers, models.ActionRead)
-	if err != nil {
+	if err != nil || !a.requireClinic(r, orgID) {
 		return nil
 	}
 	var users []models.User
@@ -127,7 +133,7 @@ func (a *App) SetClinicUser(r *fastglue.Request) error {
 		return nil
 	}
 	orgID, currentUserID, err := a.requireAuth(r, models.ResourceUsers, models.ActionWrite)
-	if err != nil {
+	if err != nil || !a.requireClinic(r, orgID) {
 		return nil
 	}
 	id, err := parsePathUUID(r, "id", "user")

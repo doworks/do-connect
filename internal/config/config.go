@@ -70,16 +70,43 @@ type PushConfig struct {
 // request goes to one method on that system, signed with Secret and naming the
 // staff member who is acting, so the clinic system applies their permissions.
 // Leave URL empty to turn the panel off.
+//
+// AllowedOrgIDs names the organisations the clinic system belongs to; others
+// don't get the panel. Left empty, every organisation on a server that
+// belongs to one company gets it, and nobody does on a shared server.
 type ClinicConfig struct {
-	URL         string `koanf:"url"`    // e.g. https://clinic.example.com
-	Method      string `koanf:"method"` // e.g. my_app.api.whatomate_panel.call
-	Secret      string `koanf:"secret"` // shared with the clinic system, at least 32 characters
-	TimeoutSecs int    `koanf:"timeout_secs"`
+	URL           string   `koanf:"url"`    // e.g. https://clinic.example.com
+	Method        string   `koanf:"method"` // e.g. my_app.api.whatomate_panel.call
+	Secret        string   `koanf:"secret"` // shared with the clinic system, at least 32 characters
+	TimeoutSecs   int      `koanf:"timeout_secs"`
+	AllowedOrgIDs []string `koanf:"allowed_org_ids"`
 }
 
 // Enabled reports whether the panel is set up.
 func (c ClinicConfig) Enabled() bool {
 	return c.URL != "" && c.Method != "" && len(c.Secret) >= 32
+}
+
+// EnabledFor reports whether the panel is on for one organisation. shared is
+// [cloud] shared.
+func (c ClinicConfig) EnabledFor(orgID string, shared bool) bool {
+	if !c.Enabled() {
+		return false
+	}
+	allowed := false
+	for _, entry := range c.AllowedOrgIDs {
+		// An environment variable arrives as one comma-separated string.
+		for _, id := range strings.Split(entry, ",") {
+			if id = strings.TrimSpace(id); id == "" {
+				continue
+			}
+			allowed = true
+			if strings.EqualFold(id, orgID) {
+				return true
+			}
+		}
+	}
+	return !allowed && !shared
 }
 
 type TTSConfig struct {

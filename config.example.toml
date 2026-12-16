@@ -146,6 +146,10 @@ udp_port_max = 10100          # WebRTC UDP port range end
 # method = "my_app.api.whatomate_panel.call"
 # secret = ""          # at least 32 characters; the same value on both sides
 # timeout_secs = 20
+# Organisations (their IDs) the clinic system belongs to. When set, only they
+# get the panel. Left empty, every organisation gets it on a server that
+# belongs to one company; on a shared server ([cloud] shared) nobody does.
+# allowed_org_ids = ["00000000-0000-0000-0000-000000000000"]
 
 # Push notifications to the mobile app for new incoming messages (optional),
 # through Firebase Cloud Messaging. Point this at a service-account key file

@@ -308,6 +308,9 @@ func (a *App) UpdateCampaign(r *fastglue.Request) error {
 		if err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid template ID", nil, "")
 		}
+		if _, err := findByIDAndOrg[models.Template](a.DB, r, templateID, orgID, "Template"); err != nil {
+			return nil
+		}
 		updates["template_id"] = templateID
 	}
 
