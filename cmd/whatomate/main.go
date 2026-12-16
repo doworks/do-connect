@@ -1017,9 +1017,13 @@ func corsWrapper(next fasthttp.RequestHandler, allowedOrigins map[string]bool) f
 
 // simulateDemoContacts turns on simulated sends for a demo server ([demo] simulate_tag).
 func simulateDemoContacts(cfg *config.Config, db *gorm.DB, lo logf.Logger) {
-	if cfg.Demo.SimulateTag == "" {
+	check := demo.Recipient(db, cfg.Demo.SimulateTag, cfg.Cloud.Shared)
+	if check == nil {
+		if cfg.Demo.SimulateTag != "" {
+			lo.Warn("[demo] simulate_tag is ignored on a shared server")
+		}
 		return
 	}
-	whatsapp.SetSimulateRecipient(demo.TaggedNumbers(db, cfg.Demo.SimulateTag))
+	whatsapp.SetSimulateRecipient(check)
 	lo.Info("Demo server: messages to contacts tagged this way stay on the server", "tag", cfg.Demo.SimulateTag)
 }

@@ -18,9 +18,19 @@ type answer struct {
 	at        time.Time
 }
 
+// Recipient returns the check for simulated sends, or nil when there is
+// none: no tag set, or a shared server ([cloud] shared), where one company's
+// tag must not decide whether another company's messages are sent.
+func Recipient(db *gorm.DB, tag string, shared bool) func(phone string) bool {
+	if tag == "" || shared {
+		return nil
+	}
+	return TaggedNumbers(db, tag)
+}
+
 // TaggedNumbers reports whether a phone number belongs to a contact carrying tag.
-// When the database can't be asked, it answers true: on a demo server a message
-// that isn't sent is better than a message to a stranger.
+// When the database can't be asked, it answers false and the message is sent
+// as usual, so a database hiccup never makes real messages look sent.
 func TaggedNumbers(db *gorm.DB, tag string) func(phone string) bool {
 	tagJSON, _ := json.Marshal([]string{tag})
 	var mu sync.Mutex
@@ -43,7 +53,7 @@ func TaggedNumbers(db *gorm.DB, tag string) func(phone string) bool {
 			string(tagJSON), digits,
 		).Scan(&simulated).Error
 		if err != nil {
-			return true
+			return false
 		}
 		mu.Lock()
 		cache[digits] = answer{simulated: simulated, at: time.Now()}
