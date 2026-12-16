@@ -9,6 +9,7 @@ import (
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // UserRequest represents the request body for creating/updating a user.
@@ -20,6 +21,9 @@ type UserRequest struct {
 	FullName string     `json:"full_name"`
 	RoleID   *uuid.UUID `json:"role_id"`
 	IsActive *bool      `json:"is_active"`
+	// CurrentPassword is required when people change their own email or
+	// password.
+	CurrentPassword string `json:"current_password"`
 }
 
 // superAdminField is used to extract is_super_admin separately from the request body.
@@ -296,6 +300,11 @@ func (a *App) CreateUser(r *fastglue.Request) error {
 	// Check for soft-deleted user with same email and restore them
 	var softDeleted models.User
 	if err := a.DB.Unscoped().Where("email = ? AND deleted_at IS NOT NULL", req.Email).First(&softDeleted).Error; err == nil {
+		// Only a person deleted from this organization is brought back here;
+		// another organization's former account stays as it is.
+		if softDeleted.OrganizationID != orgID {
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "Email already exists", nil, "")
+		}
 		// Restore the soft-deleted user with new details
 		if err := a.DB.Unscoped().Model(&softDeleted).Updates(map[string]any{
 			"deleted_at":      nil,
@@ -427,6 +436,7 @@ func (a *App) UpdateUser(r *fastglue.Request) error {
 
 	// Snapshot before changes for audit log diff.
 	oldSnap := userAuditSnapshot(&user)
+	wasSuperAdmin := user.IsSuperAdmin
 
 	var req UserRequest
 	if err := r.Decode(&req, "json"); err != nil {
@@ -457,6 +467,9 @@ func (a *App) UpdateUser(r *fastglue.Request) error {
 			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update member role", nil, "")
 		}
 		a.InvalidateUserPermissionsCache(user.ID)
+		if a.WSHub != nil {
+			a.WSHub.DisconnectUser(user.ID)
+		}
 
 		// Return updated response
 		user.RoleID = req.RoleID
@@ -470,7 +483,29 @@ func (a *App) UpdateUser(r *fastglue.Request) error {
 		return r.SendEnvelope(resp)
 	}
 
-	// Native user: full update
+	// Native user: full update.
+	// Sign-in details (email, password) and whether the account is active
+	// belong to the person, not to one organization. People changing their own
+	// must prove they know the current password; an admin may change them
+	// only for someone who belongs to no other organization and is not a super
+	// admin, unless the admin is a super admin.
+	isSelf := currentUserID == id
+	credentialsChange := (req.Email != "" && req.Email != user.Email) || req.Password != ""
+	activeChange := req.IsActive != nil && *req.IsActive != user.IsActive
+	if isSelf && credentialsChange {
+		if req.CurrentPassword == "" || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.CurrentPassword)) != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Enter your current password to change your email or password", nil, "")
+		}
+	}
+	if !isSelf && (credentialsChange || activeChange) && !a.IsSuperAdmin(currentUserID) {
+		if user.IsSuperAdmin {
+			return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Only a super admin can change this person's sign-in details", nil, "")
+		}
+		if a.belongsToOtherOrgs(user.ID, orgID) {
+			return r.SendErrorEnvelope(fasthttp.StatusForbidden, "This person also belongs to another organization, so only they can change their email, password or account status", nil, "")
+		}
+	}
+
 	if req.Email != "" {
 		if _, err := mail.ParseAddress(req.Email); err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid email format", nil, "")
@@ -546,7 +581,15 @@ func (a *App) UpdateUser(r *fastglue.Request) error {
 		a.DB.Model(&models.UserOrganization{}).
 			Where("user_id = ? AND organization_id = ?", user.ID, orgID).
 			Update("role_id", user.RoleID)
+	}
+	// Cached permissions carry the role and the super admin flag; drop them
+	// whenever either (or whether the account is active) changes, and close
+	// live connections so they reopen with the new access.
+	if roleChanged || activeChange || user.IsSuperAdmin != wasSuperAdmin {
 		a.InvalidateUserPermissionsCache(user.ID)
+		if a.WSHub != nil {
+			a.WSHub.DisconnectUser(user.ID)
+		}
 	}
 
 	// Load role for response
@@ -556,6 +599,18 @@ func (a *App) UpdateUser(r *fastglue.Request) error {
 		"user", user.ID, models.AuditActionUpdated, oldSnap, userAuditSnapshot(&user))
 
 	return r.SendEnvelope(userToResponse(user))
+}
+
+// belongsToOtherOrgs reports whether the user is a member of any organization
+// other than orgID.
+func (a *App) belongsToOtherOrgs(userID, orgID uuid.UUID) bool {
+	var count int64
+	if err := a.DB.Model(&models.UserOrganization{}).
+		Where("user_id = ? AND organization_id <> ?", userID, orgID).
+		Count(&count).Error; err != nil {
+		return true // fail closed
+	}
+	return count > 0
 }
 
 // DeleteUser deletes a user or removes a member from the organization
@@ -608,13 +663,24 @@ func (a *App) DeleteUser(r *fastglue.Request) error {
 			a.Log.Error("Failed to remove member", "error", result.Error)
 			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to remove member", nil, "")
 		}
-		a.InvalidateUserPermissionsCache(id)
-		a.revokeMobileDevices(id, orgID, currentUserID)
+		a.revokeOrgAccess(id, orgID, currentUserID)
 
 		a.logAudit(orgID, currentUserID,
 			"user", id, models.AuditActionDeleted, userAuditSnapshot(&user), nil)
 
 		return r.SendEnvelope(map[string]string{"message": "Member removed from organization"})
+	}
+
+	// The account itself belongs to the person. Unless a super admin is acting,
+	// a super admin's account is left alone, and someone who also belongs to
+	// other organizations is only taken out of this one.
+	if !a.IsSuperAdmin(currentUserID) {
+		if user.IsSuperAdmin {
+			return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Only a super admin can delete this person's account", nil, "")
+		}
+		if a.belongsToOtherOrgs(id, orgID) {
+			return a.removeFromHomeOrg(r, &user, orgID, currentUserID)
+		}
 	}
 
 	// Native user: check last admin constraint, then delete user account
@@ -651,6 +717,35 @@ func (a *App) DeleteUser(r *fastglue.Request) error {
 		"user", id, models.AuditActionDeleted, userAuditSnapshot(&user), nil)
 
 	return r.SendEnvelope(map[string]string{"message": "User deleted successfully"})
+}
+
+// removeFromHomeOrg takes a person out of their home organization while they
+// keep their account and their other memberships; their home moves to one of
+// the organizations they still belong to.
+func (a *App) removeFromHomeOrg(r *fastglue.Request, user *models.User, orgID, actorID uuid.UUID) error {
+	var next models.UserOrganization
+	if err := a.DB.Where("user_id = ? AND organization_id <> ?", user.ID, orgID).
+		Order("is_default DESC, created_at ASC").First(&next).Error; err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to remove member", nil, "")
+	}
+	if err := a.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ? AND organization_id = ?", user.ID, orgID).Delete(&models.UserOrganization{}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]any{
+			"organization_id": next.OrganizationID,
+			"role_id":         next.RoleID,
+		}).Error
+	}); err != nil {
+		a.Log.Error("Failed to remove member from home organization", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to remove member", nil, "")
+	}
+	a.revokeOrgAccess(user.ID, orgID, actorID)
+
+	a.logAudit(orgID, actorID,
+		"user", user.ID, models.AuditActionDeleted, userAuditSnapshot(user), nil)
+
+	return r.SendEnvelope(map[string]string{"message": "Member removed from organization"})
 }
 
 // GetCurrentUser returns the current authenticated user's details

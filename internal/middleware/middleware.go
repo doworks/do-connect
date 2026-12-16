@@ -268,6 +268,20 @@ func validateAPIKey(r *fastglue.Request, key string, db *gorm.DB) bool {
 				return false // Key expired
 			}
 
+			// The key works only while its owner is active and still a member
+			// of the key's organization (super admins may use any).
+			if apiKey.User == nil || !apiKey.User.IsActive {
+				return false
+			}
+			if !apiKey.User.IsSuperAdmin {
+				var members int64
+				if err := db.Model(&models.UserOrganization{}).
+					Where("user_id = ? AND organization_id = ?", apiKey.UserID, apiKey.OrganizationID).
+					Count(&members).Error; err != nil || members == 0 {
+					return false
+				}
+			}
+
 			// Update last used timestamp (async to not block request)
 			go func(id uuid.UUID) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

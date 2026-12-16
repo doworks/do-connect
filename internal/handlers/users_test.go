@@ -454,7 +454,8 @@ func TestApp_UpdateUser(t *testing.T) {
 
 		newEmail := testutil.UniqueEmail("update-email-new")
 		reqBody := map[string]any{
-			"email": newEmail,
+			"email":            newEmail,
+			"current_password": "password123",
 		}
 
 		req := testutil.NewJSONRequest(t, reqBody)
@@ -487,7 +488,8 @@ func TestApp_UpdateUser(t *testing.T) {
 		)
 
 		reqBody := map[string]any{
-			"email": existingEmail,
+			"email":            existingEmail,
+			"current_password": "password123",
 		}
 
 		req := testutil.NewJSONRequest(t, reqBody)

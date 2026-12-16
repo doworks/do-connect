@@ -65,6 +65,12 @@ func (a *App) ListRoles(r *fastglue.Request) error {
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
 	}
+	// The users page lists roles to pick from, so people who manage users may
+	// read them too.
+	if !a.HasPermission(userID, models.ResourceRoles, models.ActionRead, orgID) &&
+		!a.HasPermission(userID, models.ResourceUsers, models.ActionRead, orgID) {
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Insufficient permissions", nil, "")
+	}
 
 	pg := parsePagination(r)
 	search := string(r.RequestCtx.QueryArgs().Peek("search"))
@@ -109,9 +115,9 @@ func (a *App) ListRoles(r *fastglue.Request) error {
 
 // GetRole returns a single role
 func (a *App) GetRole(r *fastglue.Request) error {
-	orgID, err := a.getOrgID(r)
+	orgID, _, err := a.requireAuth(r, models.ResourceRoles, models.ActionRead)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "role")
@@ -138,9 +144,9 @@ func (a *App) GetRole(r *fastglue.Request) error {
 
 // CreateRole creates a new custom role
 func (a *App) CreateRole(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceRoles, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	var req RoleRequest
@@ -157,6 +163,10 @@ func (a *App) CreateRole(r *fastglue.Request) error {
 	var existingRole models.CustomRole
 	if err := a.DB.Where("organization_id = ? AND name = ?", orgID, req.Name).First(&existingRole).Error; err == nil {
 		return r.SendErrorEnvelope(fasthttp.StatusConflict, "Role with this name already exists", nil, "")
+	}
+
+	if !a.callerHoldsPermissions(userID, orgID, req.Permissions) {
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "You can only give permissions you have yourself", nil, "")
 	}
 
 	// Get permissions from database
@@ -205,9 +215,9 @@ func (a *App) CreateRole(r *fastglue.Request) error {
 
 // UpdateRole updates a custom role
 func (a *App) UpdateRole(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceRoles, models.ActionWrite)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "role")
@@ -288,6 +298,9 @@ func (a *App) UpdateRole(r *fastglue.Request) error {
 
 	// Update permissions if provided
 	if len(req.Permissions) > 0 {
+		if !a.callerHoldsPermissions(userID, orgID, req.Permissions) {
+			return r.SendErrorEnvelope(fasthttp.StatusForbidden, "You can only give permissions you have yourself", nil, "")
+		}
 		permissions, err := a.getPermissionsByKeys(req.Permissions)
 		if err != nil {
 			a.Log.Error("Failed to fetch permissions", "error", err)
@@ -336,9 +349,9 @@ func (a *App) UpdateRole(r *fastglue.Request) error {
 
 // DeleteRole deletes a custom role
 func (a *App) DeleteRole(r *fastglue.Request) error {
-	orgID, userID, err := a.getOrgAndUserID(r)
+	orgID, userID, err := a.requireAuth(r, models.ResourceRoles, models.ActionDelete)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+		return nil
 	}
 
 	id, err := parsePathUUID(r, "id", "role")
@@ -421,6 +434,29 @@ func roleToResponse(role models.CustomRole, userCount int64) RoleResponse {
 		CreatedAt:   role.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		UpdatedAt:   role.UpdatedAt.Format("2006-01-02T15:04:05Z"),
 	}
+}
+
+// callerHoldsPermissions reports whether the caller holds every permission in
+// keys in this organization, so a role can't be used to hand out more than
+// the person editing it has. Super admins hold everything.
+func (a *App) callerHoldsPermissions(userID, orgID uuid.UUID, keys []string) bool {
+	perms, err := a.getUserPermissionsCached(userID, orgID)
+	if err != nil {
+		return false
+	}
+	if perms.IsSuperAdmin {
+		return true
+	}
+	held := make(map[string]bool, len(perms.Permissions))
+	for _, p := range perms.Permissions {
+		held[p] = true
+	}
+	for _, k := range keys {
+		if k != "" && !held[k] {
+			return false
+		}
+	}
+	return true
 }
 
 // Helper function to get permissions by their keys

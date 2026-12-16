@@ -180,3 +180,30 @@ func init() {
 		return &fastglue.Request{RequestCtx: ctx}
 	}
 }
+
+func TestRateLimit_TrustProxyUsesRightMostForwardedFor(t *testing.T) {
+	t.Parallel()
+	rdb := testutil.SetupTestRedis(t)
+	if rdb == nil {
+		t.Skip("TEST_REDIS_URL not set")
+	}
+
+	rl := middleware.RateLimit(middleware.RateLimitOpts{
+		Redis:      rdb,
+		Log:        testutil.NopLogger(),
+		Max:        1,
+		Window:     10 * time.Second,
+		KeyPrefix:  "test_xff_" + uuid.New().String()[:8],
+		TrustProxy: true,
+	})
+
+	// The client controls everything before the last hop; changing it must
+	// not buy a fresh allowance.
+	first := newTestRequest()
+	first.RequestCtx.Request.Header.Set("X-Forwarded-For", "1.1.1.1, 203.0.113.9")
+	require.NotNil(t, rl(first))
+
+	second := newTestRequest()
+	second.RequestCtx.Request.Header.Set("X-Forwarded-For", "2.2.2.2, 203.0.113.9")
+	assert.Nil(t, rl(second), "same proxy-seen address must share the limit")
+}

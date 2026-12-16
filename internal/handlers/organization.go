@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -295,9 +296,15 @@ func (a *App) UpdateOrganizationSettings(r *fastglue.Request) error {
 		org.Settings["transfer_timeout_secs"] = *req.TransferTimeoutSecs
 	}
 	if req.HoldMusicFile != nil {
+		if !a.validOrgAudioFile(orgID, org.Settings, "hold_music_file", a.Config.Calling.HoldMusicFile, *req.HoldMusicFile) {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Upload the hold music file for this organization", nil, "")
+		}
 		org.Settings["hold_music_file"] = *req.HoldMusicFile
 	}
 	if req.RingbackFile != nil {
+		if !a.validOrgAudioFile(orgID, org.Settings, "ringback_file", a.Config.Calling.RingbackFile, *req.RingbackFile) {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Upload the ringback file for this organization", nil, "")
+		}
 		org.Settings["ringback_file"] = *req.RingbackFile
 	}
 	if req.IncomingCallMode != nil {
@@ -356,6 +363,27 @@ func (a *App) UpdateOrganizationSettings(r *fastglue.Request) error {
 	return r.SendEnvelope(map[string]any{
 		"message": "Settings updated successfully",
 	})
+}
+
+// validOrgAudioFile reports whether name may be saved as an organization's hold
+// music or ringback file: empty, the server default, the value already saved,
+// or a bare file name this organization uploaded (UploadOrgAudio names them
+// org_<orgID>_...). Paths and other organizations' uploads are refused.
+func (a *App) validOrgAudioFile(orgID uuid.UUID, settings models.JSONB, key, serverDefault, name string) bool {
+	if name == "" {
+		return true
+	}
+	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || name != filepath.Base(name) {
+		return false
+	}
+	if name == serverDefault || strings.HasPrefix(name, "org_"+orgID.String()+"_") {
+		return true
+	}
+	if strings.HasPrefix(name, "org_") {
+		return false // another organization's upload
+	}
+	current, _ := settings[key].(string)
+	return current == name
 }
 
 // IsCallingEnabledForOrg checks if calling is enabled for an organization.
@@ -452,13 +480,27 @@ func (a *App) ListOrganizations(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
 	}
 
+	orgID, err := a.getOrgID(r)
+	if err != nil {
+		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Unauthorized", nil, "")
+	}
+
 	// Super admins or users with organizations:read permission
-	if !a.IsSuperAdmin(userID) && !a.HasPermission(userID, models.ResourceOrganizations, models.ActionRead) {
+	superAdmin := a.IsSuperAdmin(userID)
+	if !superAdmin && !a.HasPermission(userID, models.ResourceOrganizations, models.ActionRead, orgID) {
 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "Insufficient permissions", nil, "")
 	}
 
+	// Only super admins see every organization on the server; everyone else
+	// sees the ones they belong to.
+	query := a.DB.Order("name ASC")
+	if !superAdmin {
+		query = query.Where("id IN (?)", a.DB.Table("user_organizations").
+			Select("organization_id").
+			Where("user_id = ? AND deleted_at IS NULL", userID))
+	}
 	var orgs []models.Organization
-	if err := a.DB.Order("name ASC").Find(&orgs).Error; err != nil {
+	if err := query.Find(&orgs).Error; err != nil {
 		a.Log.Error("Failed to list organizations", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to list organizations", nil, "")
 	}
@@ -672,6 +714,13 @@ func (a *App) AddOrganizationMember(r *fastglue.Request) error {
 		return nil
 	}
 
+	// On a server shared by many companies people join a company only through
+	// an invitation link they accept themselves. The answer is the same
+	// whether or not the person has an account here.
+	if a.Config.Cloud.Shared {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invite people with an invitation link from the Users page", nil, "")
+	}
+
 	// Resolve target user by user_id or email
 	var targetUser models.User
 	if req.UserID != uuid.Nil {
@@ -777,13 +826,26 @@ func (a *App) RemoveOrganizationMember(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Member not found in this organization", nil, "")
 	}
 
-	// Invalidate removed user's permission cache
-	a.InvalidateUserPermissionsCache(targetUserID)
+	a.revokeOrgAccess(targetUserID, orgID, userID)
 
 	a.logAudit(orgID, userID, "organization_member", targetUserID, models.AuditActionDeleted,
 		map[string]any{"user_id": targetUserID}, nil)
 
 	return r.SendEnvelope(map[string]string{"message": "Member removed successfully"})
+}
+
+// revokeOrgAccess ends a person's access to one organization after they are
+// removed from it: their API keys and phones there stop working, cached
+// permissions are dropped and live connections are closed (browsers that are
+// still allowed elsewhere reconnect on their own).
+func (a *App) revokeOrgAccess(userID, orgID, byUserID uuid.UUID) {
+	if err := a.DB.Model(&models.APIKey{}).
+		Where("user_id = ? AND organization_id = ? AND is_active = ?", userID, orgID, true).
+		Update("is_active", false).Error; err != nil {
+		a.Log.Error("Failed to deactivate API keys of removed member", "error", err, "user_id", userID, "org_id", orgID)
+	}
+	a.InvalidateUserPermissionsCache(userID)
+	a.revokeMobileDevices(userID, orgID, byUserID)
 }
 
 // UpdateMemberRoleRequest represents the request body for updating a member's role
@@ -836,8 +898,12 @@ func (a *App) UpdateOrganizationMemberRole(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Member not found in this organization", nil, "")
 	}
 
-	// Invalidate permission cache
+	// Invalidate permission cache and close live connections so they reopen
+	// with the new role.
 	a.InvalidateUserPermissionsCache(targetUserID)
+	if a.WSHub != nil {
+		a.WSHub.DisconnectUser(targetUserID)
+	}
 
 	a.logAudit(orgID, actorID, "organization_member", targetUserID, models.AuditActionUpdated,
 		map[string]any{"role_id": previousRoleID}, map[string]any{"role_id": req.RoleID})

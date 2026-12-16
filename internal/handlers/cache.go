@@ -432,16 +432,18 @@ func (a *App) getUserPermissionsCached(userID uuid.UUID, orgIDs ...uuid.UUID) (*
 	// Determine which role to use. For a specific org the role has to come from
 	// that org's membership row — falling back to users.role_id would carry the
 	// user's home-org role (possibly admin) into a tenant they only belong to as
-	// a plain member. The fallback survives only for the user's own org, where
-	// legacy rows may predate user_organizations.
+	// a plain member. With no membership row there is no role at all, even in
+	// the home org: someone removed from it keeps no access there. Only a
+	// legacy home-org row that predates per-org roles (role_id empty) still
+	// falls back to users.role_id.
 	var roleID *uuid.UUID
 	if orgID != uuid.Nil {
 		var userOrg models.UserOrganization
 		if err := a.DB.Where("user_id = ? AND organization_id = ?", userID, orgID).First(&userOrg).Error; err == nil {
 			roleID = userOrg.RoleID
-		}
-		if roleID == nil && orgID == user.OrganizationID {
-			roleID = user.RoleID
+			if roleID == nil && orgID == user.OrganizationID {
+				roleID = user.RoleID
+			}
 		}
 	} else {
 		roleID = user.RoleID

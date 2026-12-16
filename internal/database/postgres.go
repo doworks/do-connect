@@ -65,6 +65,7 @@ func GetMigrationModels() []MigrationModel {
 		{"TeamMember", &models.TeamMember{}},
 		{"APIKey", &models.APIKey{}},
 		{"MobileDevice", &models.MobileDevice{}},
+		{"Invitation", &models.Invitation{}},
 		{"SSOProvider", &models.SSOProvider{}},
 		{"Webhook", &models.Webhook{}},
 		{"WebhookDelivery", &models.WebhookDelivery{}},
@@ -397,13 +398,15 @@ func CreateDefaultAdmin(db *gorm.DB, cfg *config.DefaultAdminConfig) error {
 	return nil
 }
 
-// MigrateUserOrganizations backfills user_organizations from existing users
+// MigrateUserOrganizations backfills user_organizations from existing users.
+// A removed membership (soft-deleted row) counts as existing: the person was
+// taken out of that organization and must not be put back.
 func MigrateUserOrganizations(db *gorm.DB) error {
 	return db.Exec(`
 		INSERT INTO user_organizations (id, user_id, organization_id, role_id, is_default, created_at, updated_at)
 		SELECT gen_random_uuid(), u.id, u.organization_id, u.role_id, true, NOW(), NOW()
 		FROM users u
-		LEFT JOIN user_organizations uo ON uo.user_id = u.id AND uo.organization_id = u.organization_id AND uo.deleted_at IS NULL
+		LEFT JOIN user_organizations uo ON uo.user_id = u.id AND uo.organization_id = u.organization_id
 		WHERE uo.id IS NULL AND u.deleted_at IS NULL
 	`).Error
 }

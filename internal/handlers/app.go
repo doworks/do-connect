@@ -84,6 +84,11 @@ func (a *App) getOrgID(r *fastglue.Request) (uuid.UUID, error) {
 		return uuid.Nil, errors.New("organization_id is not a valid UUID")
 	}
 
+	// An API key belongs to one organization and works only there.
+	if viaKey, _ := r.RequestCtx.UserValue("via_api_key").(bool); viaKey {
+		return defaultOrgID, nil
+	}
+
 	// Check for X-Organization-ID header to switch organizations
 	userID, _ := r.RequestCtx.UserValue("user_id").(uuid.UUID)
 	overrideOrgID := string(r.RequestCtx.Request.Header.Peek("X-Organization-ID"))
