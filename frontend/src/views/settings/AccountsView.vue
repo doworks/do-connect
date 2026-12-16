@@ -13,6 +13,7 @@ import { useOrganizationsStore } from '@/stores/organizations'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from 'vue-sonner'
 import { getErrorMessage } from '@/lib/api-utils'
+import { useEmbeddedSignup } from '@/composables/useEmbeddedSignup'
 import { formatDate } from '@/lib/utils'
 import {
   Plus,
@@ -25,12 +26,6 @@ import {
   Smartphone,
   Network
 } from 'lucide-vue-next'
-
-declare global {
-  interface Window {
-    FB: any
-  }
-}
 
 const { t } = useI18n()
 const organizationsStore = useOrganizationsStore()
@@ -59,10 +54,11 @@ const accountToDelete = ref<WhatsAppAccount | null>(null)
 const isDeleting = ref(false)
 
 // Facebook Embedded Signup State
-const whatsappConfig = ref<{ app_id: string; config_id: string; api_version: string } | null>(null)
-const isFBSDKLoaded = ref(false)
-const isConnectingFB = ref(false)
 const showOnboardingDialog = ref(false)
+const { whatsappConfig, isFBSDKLoaded, isConnectingFB, fetchWhatsAppConfig, launchWhatsAppSignup } = useEmbeddedSignup({
+  onLaunch: () => { showOnboardingDialog.value = false },
+  onConnected: async () => { await fetchAccounts() }
+})
 
 const canWrite = computed(() => authStore.hasPermission('accounts', 'write'))
 const canDelete = computed(() => authStore.hasPermission('accounts', 'delete'))
@@ -101,130 +97,6 @@ async function fetchAccounts() {
     toast.error(t('common.failedLoad', { resource: t('resources.accounts') }))
   } finally {
     isLoading.value = false
-  }
-}
-
-async function fetchWhatsAppConfig() {
-  try {
-    const response = await api.get('/embedded-signup/config')
-    whatsappConfig.value = {
-      app_id: response.data.data.whatsapp_app_id,
-      config_id: response.data.data.whatsapp_config_id,
-      api_version: response.data.data.whatsapp_api_version || 'v21.0'
-    }
-    if (whatsappConfig.value.app_id && whatsappConfig.value.config_id) {
-      loadFacebookSDK()
-    }
-  } catch (error: any) {
-    console.error('Failed to fetch WhatsApp config:', error)
-  }
-}
-
-function loadFacebookSDK() {
-  if (isFBSDKLoaded.value || !whatsappConfig.value?.app_id) return
-
-  const script = document.createElement('script')
-  script.src = 'https://connect.facebook.net/en_US/sdk.js'
-  script.async = true
-  script.defer = true
-  script.onload = () => {
-    window.FB.init({
-      appId: whatsappConfig.value!.app_id,
-      cookie: true,
-      xfbml: true,
-      version: whatsappConfig.value!.api_version
-    })
-    isFBSDKLoaded.value = true
-  }
-  document.body.appendChild(script)
-}
-
-function launchWhatsAppSignup(isCoexistence: boolean = true) {
-  if (!isFBSDKLoaded.value) {
-    toast.error('Facebook SDK not loaded yet. Please wait...')
-    return
-  }
-
-  if (!whatsappConfig.value) {
-    toast.error('WhatsApp configuration not loaded')
-    return
-  }
-
-  showOnboardingDialog.value = false
-  isConnectingFB.value = true
-
-  const loginOptions: any = {
-    config_id: whatsappConfig.value.config_id,
-    response_type: 'code',
-    override_default_response_type: true
-  }
-
-  if (isCoexistence) {
-    loginOptions.extras = {
-      setup: {},
-      featureType: 'whatsapp_business_app_onboarding',
-      sessionInfoVersion: '3',
-      version: 'v3'
-    }
-  } else {
-    loginOptions.extras = {
-      setup: {}
-    }
-  }
-
-  window.FB.login(
-    (response: any) => {
-      if (response.authResponse) {
-        const code = response.authResponse.code
-        const phoneNumberId = response.authResponse.phone_number_id
-        const wabaId = response.authResponse.waba_id
-
-        if (!code) {
-          toast.error('Incomplete data from Facebook: missing authorization code')
-          isConnectingFB.value = false
-          return
-        }
-
-        exchangeCodeForToken(code, phoneNumberId, wabaId)
-      } else if (response.error) {
-        console.error('Facebook SDK error:', response.error)
-        toast.error(`Facebook error: ${response.error.message || 'Unknown error'}`)
-        isConnectingFB.value = false
-      } else {
-        toast.error('Facebook login was cancelled')
-        isConnectingFB.value = false
-      }
-    },
-    loginOptions
-  )
-}
-
-async function exchangeCodeForToken(code: string, phoneNumberId: string, wabaId: string) {
-  try {
-    const response = await api.post('/accounts/exchange-token', {
-      code,
-      phone_id: phoneNumberId,
-      waba_id: wabaId
-    })
-
-    const account = response.data.data.account
-    const pin = response.data.data.pin
-
-    if (account.status === 'pending_registration') {
-      toast.warning('Account created. Phone registration required.')
-    } else if (account.status === 'active') {
-      toast.success('WhatsApp account connected successfully!')
-      if (pin) {
-        toast.info(`Your 2FA PIN: ${pin}. Please save it securely.`, { duration: 10000 })
-      }
-    }
-
-    await fetchAccounts()
-  } catch (error: any) {
-    console.error('Failed to exchange Facebook code for access token:', error)
-    toast.error(getErrorMessage(error, 'Failed to connect WhatsApp account'))
-  } finally {
-    isConnectingFB.value = false
   }
 }
 
