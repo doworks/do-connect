@@ -108,7 +108,7 @@ var providerDisplayNames = map[string]string{
 // server. On a server shared by many companies a company may not point
 // sign-in at its own identity server.
 func (a *App) ssoProviderAllowed(provider string) bool {
-	return !(provider == "custom" && a.Config.Cloud.Shared)
+	return provider != "custom" || !a.Config.Cloud.Shared
 }
 
 // enabledSSOConfigs returns the enabled SSO configs a sign-in page may offer.

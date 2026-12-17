@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strconv"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/valyala/fasthttp"
@@ -130,4 +132,15 @@ func parseDateRange(startStr, endStr string) (start, end time.Time, errMsg strin
 	}
 	end = endOfDay(end)
 	return start, end, ""
+}
+
+// userMessage returns an error's text for showing to a person: Go error
+// strings start in lower case, messages on screen start with a capital.
+func userMessage(err error) string {
+	msg := err.Error()
+	r, size := utf8.DecodeRuneInString(msg)
+	if r == utf8.RuneError {
+		return msg
+	}
+	return string(unicode.ToUpper(r)) + msg[size:]
 }

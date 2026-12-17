@@ -119,7 +119,7 @@ func (a *App) CreateAccount(r *fastglue.Request) error {
 	// Meta must confirm the token can see this number and that it is in this
 	// WhatsApp Business Account, or another company could take its messages.
 	if _, err := a.verifyAccountWithMeta(req.PhoneID, req.BusinessID, req.AccessToken, apiVersion); err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, userMessage(err), nil, "")
 	}
 	if taken, err := a.claimPhoneID(orgID, req.PhoneID, uuid.Nil); err != nil {
 		a.Log.Error("Failed to check phone number ID", "error", err)
@@ -240,7 +240,7 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	}
 	if newPhoneID != account.PhoneID || newBusinessID != account.BusinessID || newToken != account.AccessToken {
 		if _, err := a.verifyAccountWithMeta(newPhoneID, newBusinessID, newToken, newAPIVersion); err != nil {
-			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, userMessage(err), nil, "")
 		}
 	}
 	if newPhoneID != account.PhoneID {
@@ -671,7 +671,7 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 	// DISCOVERY: If IDs are missing, try to find them using the token
 	phoneID, wabaID, name, err := a.discoverWABAAndPhone(ctx, orgID, accessToken, req.PhoneID, req.WABAID, req.Name)
 	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, userMessage(err), nil, "")
 	}
 
 	// 3. We can now create/update the account
@@ -681,7 +681,7 @@ func (a *App) ExchangeToken(r *fastglue.Request) error {
 		if errors.As(err, &conflict) {
 			return r.SendErrorEnvelope(fasthttp.StatusConflict, conflict.msg, nil, "")
 		}
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, userMessage(err), nil, "")
 	}
 
 	// 4. Attempt Auto-Registration
@@ -762,7 +762,7 @@ func (a *App) discoverWABAAndPhone(ctx context.Context, orgID uuid.UUID, accessT
 		return "", "", "", fmt.Errorf("failed to validate token details: %w", err)
 	}
 	if !debugInfo.IsValid {
-		return "", "", "", fmt.Errorf("Meta says the access token is not valid")
+		return "", "", "", errors.New("the access token is not valid (checked with Meta)")
 	}
 
 	// 2. WABA IDs the token was granted
@@ -806,7 +806,7 @@ func (a *App) discoverWABAAndPhone(ctx context.Context, orgID uuid.UUID, accessT
 
 	if phoneID != "" {
 		if _, err := a.WhatsApp.VerifyPhoneOwnership(ctx, phoneID, wabaID, accessToken, a.Config.WhatsApp.APIVersion); err != nil {
-			return "", "", "", fmt.Errorf("Meta could not confirm this phone number: %w", err)
+			return "", "", "", fmt.Errorf("this phone number could not be confirmed with Meta: %w", err)
 		}
 		return phoneID, wabaID, name, nil
 	}
@@ -861,7 +861,7 @@ func (a *App) createOrUpdateAccount(ctx context.Context, orgID uuid.UUID, phoneI
 	// Fetch phone info from Meta using WhatsApp service unconditionally
 	phoneInfo, err := a.WhatsApp.GetPhoneNumberInfo(ctx, phoneID, accessToken, a.Config.WhatsApp.APIVersion)
 	if err != nil {
-		return nil, nil, false, nil, fmt.Errorf("Meta could not confirm this phone number: %w", err)
+		return nil, nil, false, nil, fmt.Errorf("this phone number could not be confirmed with Meta: %w", err)
 	}
 
 	if name == "" {
@@ -1072,7 +1072,7 @@ func (a *App) verifyAccountWithMeta(phoneID, businessID, accessToken, apiVersion
 	info, err := a.WhatsApp.VerifyPhoneOwnership(context.Background(), phoneID, businessID, accessToken, apiVersion)
 	if err != nil {
 		a.Log.Warn("Meta did not confirm the WhatsApp account", "phone_id", phoneID, "business_id", businessID, "error", err)
-		return nil, fmt.Errorf("Meta could not confirm this number with the access token and Business Account ID given: %s", err.Error())
+		return nil, fmt.Errorf("this number could not be confirmed with Meta using the access token and Business Account ID given: %s", err.Error())
 	}
 	return info, nil
 }

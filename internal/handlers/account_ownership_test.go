@@ -134,6 +134,26 @@ func TestApp_CreateAccount_MetaMustConfirmTheNumber(t *testing.T) {
 	assert.Equal(t, fasthttp.StatusOK, createAccountRequest(t, app, org.ID, user.ID, "z-"+phone, phone, otherWaba))
 }
 
+func TestApp_CreateAccount_RefusalMessageReadsAsASentence(t *testing.T) {
+	meta := newFakeMetaOwner(t)
+	app := newTestApp(t, withWhatsApp(meta.client()))
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+
+	req := testutil.NewJSONRequest(t, map[string]any{
+		"name": "refused", "phone_id": newMetaID(), "business_id": newMetaID(), "access_token": "tok",
+	})
+	testutil.SetAuthContext(req, org.ID, user.ID)
+	require.NoError(t, app.CreateAccount(req))
+	require.Equal(t, fasthttp.StatusBadRequest, testutil.GetResponseStatusCode(req))
+
+	var resp struct {
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &resp))
+	assert.True(t, strings.HasPrefix(resp.Message, "This number could not be confirmed with Meta"), resp.Message)
+}
+
 func TestApp_CreateAccount_NumberOfAnotherOrganisationRefused(t *testing.T) {
 	meta := newFakeMetaOwner(t)
 	app := newTestApp(t, withWhatsApp(meta.client()))

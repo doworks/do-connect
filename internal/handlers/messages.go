@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -169,7 +170,7 @@ func (a *App) fetchHeaderMedia(rawURL string, limit int64) ([]byte, string, int,
 		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("header_media_url must be an http or https address")
 	}
 	if a.HTTPClient == nil {
-		return nil, "", fasthttp.StatusInternalServerError, fmt.Errorf("Failed to download header media from URL")
+		return nil, "", fasthttp.StatusInternalServerError, errors.New("failed to download header media from URL")
 	}
 	client := *a.HTTPClient
 	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
@@ -183,19 +184,19 @@ func (a *App) fetchHeaderMedia(rawURL string, limit int64) ([]byte, string, int,
 	}
 	resp, err := client.Get(rawURL)
 	if err != nil {
-		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("Failed to download header media from URL: %s", err.Error())
+		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("failed to download header media from URL: %s", err.Error())
 	}
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("Header media URL returned status %d", resp.StatusCode)
+		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("header media URL returned status %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		a.Log.Error("Failed to read header media from URL", "error", err)
-		return nil, "", fasthttp.StatusInternalServerError, fmt.Errorf("Failed to read header media from URL")
+		return nil, "", fasthttp.StatusInternalServerError, errors.New("failed to read header media from URL")
 	}
 	if int64(len(data)) > limit {
-		return nil, "", fasthttp.StatusBadRequest, fmt.Errorf("Header media is larger than WhatsApp allows")
+		return nil, "", fasthttp.StatusBadRequest, errors.New("header media is larger than WhatsApp allows")
 	}
 	mimeType := resp.Header.Get("Content-Type")
 	if mimeType == "" {
@@ -1074,7 +1075,7 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 			// Option 2: Download from URL, then upload to WhatsApp
 			data, mimeType, status, err := a.fetchHeaderMedia(req.HeaderMediaURL, headerMediaLimit(template.HeaderType))
 			if err != nil {
-				return r.SendErrorEnvelope(status, err.Error(), nil, "")
+				return r.SendErrorEnvelope(status, userMessage(err), nil, "")
 			}
 			headerMediaData, headerMimeType = data, mimeType
 		} else if len(headerFileData) > 0 {
