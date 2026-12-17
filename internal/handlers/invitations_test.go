@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/handlers"
+	"github.com/shridarpatil/whatomate/internal/mailer"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/shridarpatil/whatomate/test/testutil"
 	"github.com/stretchr/testify/assert"
@@ -239,4 +240,46 @@ func TestInvitations_CreateListRevoke(t *testing.T) {
 	require.NoError(t, app.CheckInvitation(check))
 	assert.Contains(t, string(testutil.GetResponseBody(check)), `"status":"revoked"`)
 	assert.NotContains(t, string(testutil.GetResponseBody(check)), org.Name)
+}
+
+// With email set up, an invitation for an address is emailed there with the
+// link; without an address, or without email, nothing is sent.
+func TestInvitations_EmailedWhenEmailIsSetUp(t *testing.T) {
+	app := newTestApp(t)
+	fake := &mailer.Fake{}
+	app.SetMailer(fake)
+	app.Config.Email.AppURL = "https://chat.example.org"
+	org := testutil.CreateTestOrganization(t, app.DB)
+	adminRole := testutil.CreateAdminRole(t, app.DB, org.ID)
+	admin := testutil.CreateTestUser(t, app.DB, org.ID, testutil.WithRoleID(&adminRole.ID))
+	agentRole := testutil.CreateAgentRole(t, app.DB, org.ID)
+
+	create := func(body map[string]any) handlers.InvitationResponse {
+		req := testutil.NewJSONRequest(t, body)
+		testutil.SetAuthContext(req, org.ID, admin.ID)
+		require.NoError(t, app.CreateInvitation(req))
+		require.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req), string(testutil.GetResponseBody(req)))
+		var out struct {
+			Data handlers.InvitationResponse `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &out))
+		return out.Data
+	}
+
+	inv := create(map[string]any{"role_id": agentRole.ID.String(), "email": "new.agent@example.org", "language": "ar"})
+	assert.True(t, inv.Emailed)
+	sent := fake.Sent()
+	require.Len(t, sent, 1)
+	assert.Equal(t, "new.agent@example.org", sent[0].To)
+	assert.Contains(t, sent[0].Text, "https://chat.example.org/register?invite="+inv.Token)
+	assert.Contains(t, sent[0].Text, "قبول الدعوة")
+
+	open := create(map[string]any{"role_id": agentRole.ID.String()})
+	assert.False(t, open.Emailed)
+	assert.Len(t, fake.Sent(), 1)
+
+	app.Config.Email.AppURL = ""
+	noURL := create(map[string]any{"role_id": agentRole.ID.String(), "email": "other@example.org"})
+	assert.False(t, noURL.Emailed)
+	assert.Len(t, fake.Sent(), 1)
 }

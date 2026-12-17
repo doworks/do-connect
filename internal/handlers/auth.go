@@ -74,6 +74,10 @@ func (a *App) Login(r *fastglue.Request) error {
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Invalid credentials", nil, "")
 	}
+	// Someone who signed up but hasn't confirmed their email yet goes back to the code screen.
+	if a.signupPendingBlocksLogin(&user) {
+		return a.sendSignupPendingLogin(r, &user)
+	}
 
 	// Sign in to an organization the person still belongs to.
 	if !a.useMemberOrg(&user) {
@@ -187,6 +191,9 @@ func (a *App) Register(r *fastglue.Request) error {
 		// Check if user account is disabled
 		if !existingUser.IsActive {
 			return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Account is disabled", nil, "")
+		}
+		if a.signupPendingBlocksLogin(&existingUser) {
+			return a.sendSignupPendingLogin(r, &existingUser)
 		}
 
 		// Look up the membership including removed ones: the unique index

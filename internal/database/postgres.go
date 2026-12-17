@@ -3,6 +3,7 @@ package database
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,11 +16,26 @@ import (
 )
 
 // NewPostgres creates a new PostgreSQL connection
-func NewPostgres(cfg *config.DatabaseConfig, debug bool) (*gorm.DB, error) {
-	dsn := fmt.Sprintf(
+// postgresDSN builds the keyword/value connection string. An empty value, or
+// one with spaces, is quoted: unquoted, an empty password made the driver read
+// the next "dbname=..." as the password and connect to the default database.
+// Other values are written as before, so working settings don't change.
+func postgresDSN(cfg *config.DatabaseConfig) string {
+	return fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Name, cfg.SSLMode,
+		dsnValue(cfg.Host), cfg.Port, dsnValue(cfg.User), dsnValue(cfg.Password), dsnValue(cfg.Name), dsnValue(cfg.SSLMode),
 	)
+}
+
+func dsnValue(v string) string {
+	if v != "" && !strings.ContainsAny(v, " \t\n\r\v\f'") {
+		return v
+	}
+	return "'" + strings.ReplaceAll(v, "'", `\'`) + "'"
+}
+
+func NewPostgres(cfg *config.DatabaseConfig, debug bool) (*gorm.DB, error) {
+	dsn := postgresDSN(cfg)
 
 	logLevel := logger.Silent
 	if debug {
@@ -121,6 +137,9 @@ func GetMigrationModels() []MigrationModel {
 		{"CallTransfer", &models.CallTransfer{}},
 		{"CallPermission", &models.CallPermission{}},
 		{"AuditLog", &models.AuditLog{}},
+
+		// Self sign-up
+		{"EmailVerification", &models.EmailVerification{}},
 	}
 }
 

@@ -29,6 +29,25 @@ const router = createRouter({
       meta: { requiresAuth: false }
     },
     {
+      path: '/signup',
+      name: 'signup',
+      component: () => import('@/views/auth/SignupView.vue'),
+      meta: { requiresAuth: false }
+    },
+    {
+      path: '/verify',
+      name: 'verify',
+      component: () => import('@/views/auth/VerifyView.vue'),
+      meta: { requiresAuth: false }
+    },
+    {
+      // Setup wizard for a company that signed up by itself (full page, no sidebar)
+      path: '/setup',
+      name: 'setup',
+      component: () => import('@/views/setup/SetupView.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
       path: '/auth/sso/callback',
       name: 'sso-callback',
       component: () => import('@/views/auth/SSOCallbackView.vue'),
@@ -407,7 +426,7 @@ router.beforeEach(async (to, _from, next) => {
   const authStore = useAuthStore()
 
   // Hydrate the store from localStorage before any route decision — an authenticated user hitting /login must be redirected away.
-  if (!authStore.isAuthenticated && (to.meta.requiresAuth !== false || to.name === 'login' || to.name === 'register')) {
+  if (!authStore.isAuthenticated && (to.meta.requiresAuth !== false || to.name === 'login' || to.name === 'register' || to.name === 'signup')) {
     authStore.restoreSession()
   }
 
@@ -427,7 +446,7 @@ router.beforeEach(async (to, _from, next) => {
     }
   } else {
     // Redirect to appropriate page if already logged in
-    if (authStore.isAuthenticated && (to.name === 'login' || to.name === 'register')) {
+    if (authStore.isAuthenticated && (to.name === 'login' || to.name === 'register' || to.name === 'signup')) {
       return next({ path: getFirstAccessibleRoute(authStore) })
     }
   }

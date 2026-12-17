@@ -1,15 +1,17 @@
 package handlers
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/mailer"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
@@ -21,8 +23,11 @@ const invitationTokenPrefix = "inv_"
 // CreateInvitationRequest is what an admin fills in to invite someone.
 type CreateInvitationRequest struct {
 	RoleID *uuid.UUID `json:"role_id"`
-	// Email, when set, is the only address that can use the link.
+	// Email, when set, is the only address that can use the link. When email
+	// is set up on the server, the link is also emailed there.
 	Email string `json:"email"`
+	// Language of that email: "ar" for Arabic, anything else English.
+	Language string `json:"language"`
 }
 
 // InvitationResponse describes an invitation on the Users page. Token is only
@@ -39,6 +44,8 @@ type InvitationResponse struct {
 	CreatedBy uuid.UUID  `json:"created_by"`
 	CreatedAt time.Time  `json:"created_at"`
 	Token     string     `json:"token,omitempty"`
+	// Emailed is true when the link was also emailed to Email.
+	Emailed bool `json:"emailed,omitempty"`
 }
 
 func newInvitationToken() (token, hash string, err error) {
@@ -84,12 +91,6 @@ func invitationToResponse(inv *models.Invitation) InvitationResponse {
 		resp.RoleName = inv.Role.Name
 	}
 	return resp
-}
-
-// validEmail reports whether s is a plain email address (no display name).
-func validEmail(s string) bool {
-	addr, err := mail.ParseAddress(s)
-	return err == nil && addr.Address == s
 }
 
 // CreateInvitation makes a single-use link for one person to join this
@@ -145,7 +146,40 @@ func (a *App) CreateInvitation(r *fastglue.Request) error {
 
 	resp := invitationToResponse(&inv)
 	resp.Token = token
+	resp.Emailed = a.emailInvitation(&inv, token, userID, req.Language)
 	return r.SendEnvelope(resp)
+}
+
+// emailInvitation sends the link to the invitation's email address when email
+// is set up on this server. It reports whether the email went out; when it
+// didn't, the admin still has the link to share by hand.
+func (a *App) emailInvitation(inv *models.Invitation, token string, inviterID uuid.UUID, lang string) bool {
+	if inv.Email == "" || a.Config == nil || a.Config.Email.AppURL == "" {
+		return false
+	}
+	m := a.signupMailer()
+	if m == nil {
+		return false
+	}
+	var inviter models.User
+	var org models.Organization
+	if err := a.DB.Select("full_name").Where("id = ?", inviterID).First(&inviter).Error; err != nil {
+		return false
+	}
+	if err := a.DB.Select("name").Where("id = ?", inv.OrganizationID).First(&org).Error; err != nil {
+		return false
+	}
+	link := strings.TrimRight(a.Config.Email.AppURL, "/") + strings.TrimRight(a.Config.Server.BasePath, "/") +
+		"/register?invite=" + url.QueryEscape(token)
+	days := int(models.InvitationValidity.Hours() / 24)
+	msg := mailer.Invitation(signupLanguage(lang), inv.Email, inviter.FullName, org.Name, link, a.productName(), days)
+	ctx, cancel := context.WithTimeout(context.Background(), signupMailTimeout)
+	defer cancel()
+	if err := m.Send(ctx, msg); err != nil {
+		a.Log.Error("Failed to email invitation", "error", err, "invitation_id", inv.ID)
+		return false
+	}
+	return true
 }
 
 // ListInvitations returns this organization's invitations, newest first.

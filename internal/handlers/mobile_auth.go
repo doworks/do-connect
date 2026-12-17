@@ -119,6 +119,9 @@ func (a *App) MobileLogin(r *fastglue.Request) error {
 	if !user.IsActive {
 		return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Account is disabled", nil, "")
 	}
+	if a.signupPendingBlocksLogin(&user) {
+		return a.sendSignupPendingLogin(r, &user)
+	}
 
 	refreshToken, refreshHash, err := newMobileRefreshToken()
 	if err != nil {

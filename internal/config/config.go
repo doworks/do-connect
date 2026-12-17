@@ -33,6 +33,28 @@ type Config struct {
 	Push         PushConfig         `koanf:"push"`
 	Demo         DemoConfig         `koanf:"demo"`
 	Cloud        CloudConfig        `koanf:"cloud"`
+	Email        EmailConfig        `koanf:"email"`
+}
+
+// EmailConfig is the SMTP server used to send sign-up codes. TLS is
+// "starttls" (default, usually port 587), "tls" (implicit TLS, usually port
+// 465) or "none" (local relays only). AppURL is the address people open the
+// app at, used for the sign-in link in emails, e.g. https://app.example.com.
+// Leave Host empty to send no email; public sign-up then stays closed.
+type EmailConfig struct {
+	Host     string `koanf:"host"`
+	Port     int    `koanf:"port"`
+	Username string `koanf:"username"`
+	Password string `koanf:"password"`
+	From     string `koanf:"from"`
+	FromName string `koanf:"from_name"`
+	TLS      string `koanf:"tls"`
+	AppURL   string `koanf:"app_url"`
+}
+
+// Enabled reports whether an SMTP server is set up.
+func (c EmailConfig) Enabled() bool {
+	return c.Host != "" && c.From != ""
 }
 
 // CloudConfig marks a server that hosts many unrelated companies who sign up
@@ -377,6 +399,12 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Cloud.TrialDays <= 0 {
 		cfg.Cloud.TrialDays = 14
+	}
+	if cfg.Email.Port == 0 {
+		cfg.Email.Port = 587
+	}
+	if cfg.Email.TLS == "" {
+		cfg.Email.TLS = "starttls"
 	}
 
 	// Cookie defaults

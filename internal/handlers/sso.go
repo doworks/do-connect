@@ -414,6 +414,10 @@ func (a *App) CallbackSSO(r *fastglue.Request) error {
 			a.redirectWithError(r, "Account is disabled")
 			return nil
 		}
+		if a.signupPendingBlocksLogin(user) {
+			a.redirectWithError(r, "Confirm your email with the code we sent before signing in")
+			return nil
+		}
 
 		// Remember the provider account so later sign-ins match on it.
 		if user.SSOProvider == "" && userInfo.ID != "" {

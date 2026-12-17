@@ -174,6 +174,18 @@ shared = false
 allow_signup = false
 trial_days = 14
 
+# Outgoing email (SMTP), used for sign-up codes. Public sign-up refuses to
+# start while host or from is empty.
+[email]
+host = ""
+port = 587
+username = ""
+password = ""
+from = ""            # e.g. "no-reply@example.com"
+from_name = ""       # Sender name; empty uses [app] name
+tls = "starttls"     # starttls (port 587), tls (port 465) or none (local relay only)
+app_url = ""         # Address of the app, for sign-in links, e.g. "https://app.example.com"
+
 # Default admin credentials (only used during initial setup when no users exist)
 [default_admin]
 email = "admin@admin.com"
