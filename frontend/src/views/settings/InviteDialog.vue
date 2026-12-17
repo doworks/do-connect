@@ -109,7 +109,7 @@ const statusClass: Record<string, string> = {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="max-w-lg" data-test="invite-dialog">
+    <DialogContent class="max-w-lg grid-cols-[minmax(0,1fr)]" data-test="invite-dialog">
       <DialogHeader>
         <DialogTitle>{{ $t('users.inviteTitle') }}</DialogTitle>
         <DialogDescription>{{ $t('users.inviteDesc') }}</DialogDescription>
@@ -165,23 +165,24 @@ const statusClass: Record<string, string> = {
             <li v-for="inv in invitations" :key="inv.id" class="flex items-center gap-3 px-3 py-2 text-sm" :data-test="`invite-row-${inv.status}`">
               <div class="min-w-0 flex-1">
                 <p class="truncate">{{ inv.email || $t('users.inviteAnyone') }}</p>
-                <p class="text-xs text-muted-foreground">
+                <p class="truncate text-xs text-muted-foreground">
                   <span class="capitalize">{{ inv.role_name }}</span>
                   · {{ inv.status === 'pending' ? $t('users.inviteExpires', { date: formatDate(inv.expires_at) }) : formatDate(inv.created_at) }}
                 </p>
               </div>
-              <Badge variant="outline" :class="statusClass[inv.status]">{{ $t(`users.inviteStatus_${inv.status}`) }}</Badge>
+              <Badge variant="outline" class="shrink-0" :class="statusClass[inv.status]">{{ $t(`users.inviteStatus_${inv.status}`) }}</Badge>
               <Button
                 v-if="inv.status === 'pending'"
                 variant="ghost"
                 size="sm"
-                class="h-8 px-2 text-destructive"
+                class="h-8 shrink-0 px-2 text-destructive"
                 :disabled="revokingId === inv.id"
+                :aria-label="$t('users.inviteRevoke')"
                 data-test="invite-revoke"
                 @click="revoke(inv)"
               >
                 <Loader2 v-if="revokingId === inv.id" class="h-4 w-4 animate-spin" />
-                <Ban v-else class="h-4 w-4 mr-1" />{{ $t('users.inviteRevoke') }}
+                <Ban v-else class="h-4 w-4 sm:mr-1" /><span class="hidden sm:inline">{{ $t('users.inviteRevoke') }}</span>
               </Button>
             </li>
           </ul>
