@@ -92,22 +92,7 @@ func (a *App) Login(r *fastglue.Request) error {
 
 	// Load permissions from cache
 	if user.Role != nil && user.RoleID != nil {
-		cachedPerms, err := a.GetRolePermissionsCached(*user.RoleID)
-		if err == nil {
-			permissions := make([]models.Permission, 0, len(cachedPerms))
-			for _, p := range cachedPerms {
-				for i := len(p) - 1; i >= 0; i-- {
-					if p[i] == ':' {
-						permissions = append(permissions, models.Permission{
-							Resource: p[:i],
-							Action:   p[i+1:],
-						})
-						break
-					}
-				}
-			}
-			user.Role.Permissions = permissions
-		}
+		a.fillSignInPermissions(user.Role, *user.RoleID)
 	}
 
 	// Generate tokens
@@ -307,6 +292,8 @@ func (a *App) Register(r *fastglue.Request) error {
 	a.Log.Info("Registration completed", "user_id", user.ID, "org_id", org.ID)
 
 	user.Role = &role
+	// The app decides where to open from the role's permissions, as after Login.
+	a.fillSignInPermissions(user.Role, role.ID)
 
 	accessToken, err := a.generateAccessToken(&user)
 	if err != nil {
@@ -611,20 +598,7 @@ func (a *App) SwitchOrg(r *fastglue.Request) error {
 		var role models.CustomRole
 		if err := a.DB.Where("id = ?", *user.RoleID).First(&role).Error; err == nil {
 			user.Role = &role
-			cachedPerms, err := a.GetRolePermissionsCached(*user.RoleID)
-			if err == nil {
-				permissions := make([]models.Permission, 0, len(cachedPerms))
-				for _, p := range cachedPerms {
-					parts := splitPermission(p)
-					if len(parts) == 2 {
-						permissions = append(permissions, models.Permission{
-							Resource: parts[0],
-							Action:   parts[1],
-						})
-					}
-				}
-				user.Role.Permissions = permissions
-			}
+			a.fillSignInPermissions(user.Role, *user.RoleID)
 		}
 	}
 
@@ -740,4 +714,22 @@ func (a *App) GetWSToken(r *fastglue.Request) error {
 	}
 
 	return r.SendEnvelope(map[string]string{"token": signed})
+}
+
+// fillSignInPermissions fills role.Permissions from the permission cache, so the
+// sign-in answer carries what the person may do (the web app uses it to pick
+// the first page). On a cache error the list is left as it was.
+func (a *App) fillSignInPermissions(role *models.CustomRole, roleID uuid.UUID) {
+	cachedPerms, err := a.GetRolePermissionsCached(roleID)
+	if err != nil {
+		return
+	}
+	permissions := make([]models.Permission, 0, len(cachedPerms))
+	for _, p := range cachedPerms {
+		parts := splitPermission(p)
+		if len(parts) == 2 {
+			permissions = append(permissions, models.Permission{Resource: parts[0], Action: parts[1]})
+		}
+	}
+	role.Permissions = permissions
 }

@@ -283,3 +283,35 @@ func TestInvitations_EmailedWhenEmailIsSetUp(t *testing.T) {
 	assert.False(t, noURL.Emailed)
 	assert.Len(t, fake.Sent(), 1)
 }
+
+// The answer to registering carries the role's permissions, as Login's does,
+// so the web app can open the right first page.
+func TestRegister_AnswerCarriesPermissions(t *testing.T) {
+	app := newTestApp(t)
+	org := testutil.CreateTestOrganization(t, app.DB)
+	agent := testutil.CreateAgentRole(t, app.DB, org.ID)
+	token := createTestInvitation(t, app, org.ID, agent.ID, "", time.Hour)
+
+	status, body := registerWith(t, app, map[string]any{
+		"email": testutil.UniqueEmail("perms"), "password": "securepassword123", "full_name": "P", "invite": token,
+	})
+	require.Equal(t, fasthttp.StatusOK, status, string(body))
+	var resp struct {
+		Data struct {
+			User struct {
+				Role struct {
+					Permissions []struct {
+						Resource string `json:"resource"`
+						Action   string `json:"action"`
+					} `json:"permissions"`
+				} `json:"role"`
+			} `json:"user"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(body, &resp))
+	keys := map[string]bool{}
+	for _, p := range resp.Data.User.Role.Permissions {
+		keys[p.Resource+":"+p.Action] = true
+	}
+	assert.True(t, keys["chat:read"], "chat:read missing from %v", keys)
+}
