@@ -88,9 +88,17 @@ function onRefreshComplete(success: boolean) {
 // racing. The in-tab `isRefreshing` mutex still dedupes concurrent 401s within
 // a single tab. Falls back to a plain request where Web Locks is unavailable
 // (older browsers / insecure contexts).
+//
+// The X-CSRF-Token header is read when the request is sent, inside the lock:
+// the tab ahead of us has just set a fresh whm_access cookie, so the server's
+// CSRF check applies to this refresh, and it has rotated whm_csrf too.
+// Without the header the refresh was refused (403) and the user logged out.
 async function refreshAccessToken(): Promise<void> {
   const doRefresh = () =>
-    axios.post(`${API_BASE_URL}/auth/refresh`, {}, { withCredentials: true })
+    axios.post(`${API_BASE_URL}/auth/refresh`, {}, {
+      withCredentials: true,
+      headers: getRequestHeaders({ csrf: true }),
+    })
 
   if (navigator.locks?.request) {
     await navigator.locks.request('whm-token-refresh', async () => {
@@ -107,8 +115,11 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
 
-    // Skip token refresh logic for auth endpoints
-    const isAuthEndpoint = originalRequest?.url?.startsWith('/auth/')
+    // Skip token refresh logic for auth endpoints, except the live
+    // connection's token: it needs a valid session like any other call, and
+    // without a refresh the live updates stop once the access token expires.
+    const url = originalRequest?.url || ''
+    const isAuthEndpoint = url.startsWith('/auth/') && url !== '/auth/ws-token'
 
     // Handle 401 errors - try to refresh token (but not for auth endpoints)
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
